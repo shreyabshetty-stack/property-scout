@@ -14,8 +14,10 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from dotenv import load_dotenv
+import httpx
 from fastapi import BackgroundTasks, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 load_dotenv()
@@ -66,6 +68,10 @@ class OwnerListingToggle(BaseModel):
 class OwnerBookingStatusUpdate(BaseModel):
     status: Literal["pending", "confirmed", "cancelled"]
 
+
+class TTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
 logger = logging.getLogger("property_scout")
 
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
@@ -76,10 +82,7 @@ _rate_buckets: dict[str, list[float]] = defaultdict(list)
 _whisper_model = None
 _groq_stt_client = None
 
-BENGALURU_STT_PROMPT = (
-    "Bengaluru rental search: Koramangala, Indiranagar, HSR Layout, "
-    "1BHK, 2BHK, 3BHK, metro station, parking, balcony, pet-friendly, semi-furnished."
-)
+BENGALURU_STT_PROMPT = "Koramangala, Indiranagar, HSR Layout, BHK."
 
 
 def _get_whisper_model():
@@ -121,6 +124,62 @@ def _transcribe_bytes_local(audio_bytes: bytes, suffix: str = ".webm") -> str:
             pass
 
 
+async def _transcribe_bytes_deepgram(audio_bytes: bytes, content_type: str) -> str | None:
+    dg_key = os.getenv("DEEPGRAM_API_KEY", "").strip()
+    if not dg_key or dg_key == "your_deepgram_api_key_here":
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                "https://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&language=en-IN",
+                headers={
+                    "Authorization": f"Token {dg_key}",
+                    "Content-Type": content_type or "audio/webm",
+                },
+                content=audio_bytes,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            transcript = (
+                data.get("results", {})
+                .get("channels", [{}])[0]
+                .get("alternatives", [{}])[0]
+                .get("transcript", "")
+            )
+            return transcript.strip()
+    except Exception as exc:
+        logger.warning("Deepgram nova-2 STT failed, falling back: %s", exc)
+        return None
+
+
+async def _synthesize_smallest_ai(text: str) -> bytes | None:
+    sa_key = os.getenv("SMALLEST_AI_API_KEY", "").strip()
+    if not sa_key or sa_key == "your_smallest_ai_api_key_here":
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                "https://api.smallest.ai/waves/v1/tts",
+                headers={
+                    "Authorization": f"Bearer {sa_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "audio/wav",
+                },
+                json={
+                    "text": text,
+                    "voice_id": os.getenv("SMALLEST_AI_VOICE_ID", "meher"),
+                    "model": os.getenv("SMALLEST_AI_TTS_MODEL", "lightning_v3.1_pro"),
+                    "sample_rate": 16000,
+                    "output_format": "wav",
+                },
+            )
+            resp.raise_for_status()
+            return resp.content if resp.content else None
+    except Exception as exc:
+        logger.warning("Smallest AI Waves TTS failed: %s", exc)
+        return None
+
+
 async def _transcribe_bytes_groq(audio_bytes: bytes, filename: str) -> str | None:
     global _groq_stt_client
     api_key = os.getenv("GROQ_API_KEY") or os.getenv("OPENAI_API_KEY")
@@ -138,7 +197,7 @@ async def _transcribe_bytes_groq(audio_bytes: bytes, filename: str) -> str | Non
                 base_url="https://api.groq.com/openai/v1",
                 timeout=8.0,
             )
-        stt_model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
+        stt_model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3")
         resp = await _groq_stt_client.audio.transcriptions.create(
             model=stt_model,
             file=(filename or "audio.webm", audio_bytes),
@@ -218,10 +277,41 @@ def create_app(
             return TranscribeResponse(transcript="")
 
         suffix = os.path.splitext(file.filename or "audio.webm")[1] or ".webm"
-        transcript = await _transcribe_bytes_groq(content, file.filename or f"audio{suffix}")
+        transcript = await _transcribe_bytes_deepgram(content, file.content_type or "audio/webm")
+        if transcript is None:
+            transcript = await _transcribe_bytes_groq(content, file.filename or f"audio{suffix}")
         if transcript is None:
             transcript = await asyncio.to_thread(_transcribe_bytes_local, content, suffix)
         return TranscribeResponse(transcript=transcript)
+
+    @app.post("/api/tts")
+    async def text_to_speech(req: TTSRequest) -> Response:
+        import re
+
+        clean_text = re.sub(r"\[[^\]]+\]", "", req.text)
+        clean_text = re.sub(r"[*#_`]", "", clean_text).strip()
+        if not clean_text:
+            return Response(status_code=204)
+
+        wav_bytes = await _synthesize_smallest_ai(clean_text)
+        if wav_bytes:
+            return Response(content=wav_bytes, media_type="audio/wav")
+
+        try:
+            import edge_tts
+
+            voice = os.getenv("EDGE_TTS_VOICE", "en-IN-NeerjaNeural")
+            comm = edge_tts.Communicate(clean_text, voice=voice, rate="+4%")
+            chunks: list[bytes] = []
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    chunks.append(chunk["data"])
+            if chunks:
+                return Response(content=b"".join(chunks), media_type="audio/mpeg")
+        except Exception as exc:
+            logger.warning("Edge Neural TTS failed: %s", exc)
+
+        return Response(status_code=204)
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def chat(req: ChatRequest) -> ChatResponse:

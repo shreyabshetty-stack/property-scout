@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { synthesizeSpeech } from "../api";
 import {
   ActionBarPrimitive,
   AssistantRuntimeProvider,
@@ -29,15 +30,12 @@ import {
   MapPin,
   Mic,
   MicOff,
-  PhoneCall,
-  PhoneOff,
   Plus,
   ShieldCheck,
   Square,
   Train,
   Volume2,
   VolumeX,
-  Wrench,
 } from "lucide-react";
 import type {
   Booking,
@@ -120,20 +118,18 @@ function formatSlot(slotIso: string | null | undefined): string {
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(dt);
 }
 
-function AudioEqualizer({ level }: { level: number }) {
+function AudioEqualizer({ containerRef }: { containerRef: React.RefObject<HTMLSpanElement> }) {
   const weights = [0.45, 0.85, 1.0, 0.75, 0.5];
   return (
-    <span className="inline-flex h-4 items-center gap-0.5" aria-hidden="true">
-      {weights.map((w, idx) => {
-        const h = Math.max(4, Math.round(4 + level * 12 * w));
-        return (
-          <span
-            key={idx}
-            style={{ height: `${h}px` }}
-            className="w-0.5 rounded-full bg-red-600 transition-[height] duration-75"
-          />
-        );
-      })}
+    <span ref={containerRef} className="inline-flex h-4 items-center gap-0.5" aria-hidden="true">
+      {weights.map((w, idx) => (
+        <span
+          key={idx}
+          data-weight={w}
+          style={{ height: "5px" }}
+          className="w-0.5 rounded-full bg-red-600 transition-[height] duration-75"
+        />
+      ))}
     </span>
   );
 }
@@ -156,7 +152,6 @@ function InlineTurnExtras({
   const [slotLocal, setSlotLocal] = useState("2026-09-18T16:00");
   const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [showTools, setShowTools] = useState(false);
 
   async function submitBooking(e: React.FormEvent, listingId: string) {
     e.preventDefault();
@@ -181,8 +176,8 @@ function InlineTurnExtras({
   return (
     <div className="mt-3 space-y-3">
       {artifact.shortlist.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {artifact.shortlist.map((item) => {
+        <div className="space-y-3">
+          {artifact.shortlist.map((item, idx) => {
             const isAdded = artifact.diff.added.includes(item.listing_id);
             const isKept = artifact.diff.kept.includes(item.listing_id);
             const isExpanded = expandedSnapId === item.listing_id;
@@ -195,64 +190,99 @@ function InlineTurnExtras({
             return (
               <div
                 key={item.listing_id}
-                className="rounded-2xl border border-black/[0.08] bg-[#fbfbfd] p-3.5 text-xs shadow-2xs space-y-2.5"
+                className="rounded-2xl border border-black/[0.08] bg-white p-4 text-xs shadow-2xs space-y-3"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[#1d1d1f]">
-                    <Building2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#1b4332]" />
-                    <span className="truncate">{item.listing.society_name}</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {idx === 0 && (
+                      <span className="inline-flex items-center rounded-full bg-[#c1ecd4] px-2.5 py-0.5 text-[10px] font-semibold text-[#0e5138]">
+                        Primary Match
+                      </span>
+                    )}
+                    {isAdded && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#c1ecd4] px-2.5 py-0.5 text-[10px] font-semibold text-[#0e5138]">
+                        <Plus aria-hidden="true" className="h-2.5 w-2.5" /> Added
+                      </span>
+                    )}
+                    {!isAdded && isKept && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#f0edef] px-2.5 py-0.5 text-[10px] font-medium text-[#414844]">
+                        <CheckCircle2 aria-hidden="true" className="h-2.5 w-2.5" /> Kept
+                      </span>
+                    )}
+                    <span className="inline-flex items-center rounded-full border border-black/[0.08] bg-[#f6f3f5] px-2.5 py-0.5 text-[10px] font-medium text-[#414844]">
+                      Verified Available
+                    </span>
                   </div>
-                  {isAdded && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#bfd6c9] bg-[#eef5f1] px-2 py-0.5 text-[10px] font-medium text-[#1b4332]">
-                      <Plus aria-hidden="true" className="h-2.5 w-2.5" /> Added
-                    </span>
-                  )}
-                  {!isAdded && isKept && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-2 py-0.5 text-[10px] font-medium text-[#424245]">
-                      <CheckCircle2 aria-hidden="true" className="h-2.5 w-2.5" /> Kept
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#424245]">
-                  <span className="tabular-nums font-semibold text-[#1b4332]">
-                    ₹{item.listing.rent_inr.toLocaleString("en-IN")}/mo
-                  </span>
-                  <span className="tabular-nums font-medium text-[#1d1d1f]">
-                    {item.listing.bedrooms_bhk} BHK
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[#6e6e73]">
-                    <MapPin aria-hidden="true" className="h-3 w-3" />
-                    {item.listing.neighborhood}
-                    {item.listing.sqft ? ` · ${item.listing.sqft} sqft` : ""}
+                  <span className="font-mono text-[10px] text-[#717973] uppercase">
+                    {item.listing.listing_id}
                   </span>
                 </div>
 
-                <div className="flex flex-wrap gap-1">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#717973]">
+                      {item.listing.sub_locality}, {item.listing.neighborhood}
+                    </p>
+                    <h4 className="flex items-center gap-1.5 text-[15px] font-semibold tracking-tight text-[#1b1b1d]">
+                      <Building2 aria-hidden="true" className="h-4 w-4 shrink-0 text-[#012d1d]" />
+                      <span className="truncate">{item.listing.society_name}</span>
+                    </h4>
+                    <p className="text-[12px] text-[#414844]">
+                      <span className="tabular-nums font-medium">{item.listing.bedrooms_bhk} BHK</span>
+                      {item.listing.sqft ? ` · ${item.listing.sqft.toLocaleString("en-IN")} sq.ft` : ""}
+                      {` · ${item.listing.furnishing}`}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <div className="tabular-nums text-[18px] font-bold tracking-tight text-[#1b1b1d]">
+                      ₹{item.listing.rent_inr.toLocaleString("en-IN")}
+                      <span className="text-[11px] font-normal text-[#717973]">/mo</span>
+                    </div>
+                    <div className="tabular-nums text-[11px] text-[#717973]">
+                      Deposit: ₹{item.listing.deposit_inr.toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
                   {item.listing.amenities.map((am) => (
                     <span
                       key={am}
-                      className="rounded-md border border-black/[0.08] bg-white px-2 py-0.5 text-[10px] font-medium text-[#424245]"
+                      className="rounded-lg border border-black/[0.06] bg-[#f6f3f5] px-2.5 py-1 text-[11px] font-medium capitalize text-[#414844]"
                     >
                       {am.replace("_", " ")}
                     </span>
                   ))}
                   {item.listing.pet_friendly && (
-                    <span className="rounded-md border border-[#bfd6c9] bg-[#eef5f1] px-2 py-0.5 text-[10px] font-medium text-[#1b4332]">
-                      pet-friendly
+                    <span className="rounded-lg bg-[#c1ecd4] px-2.5 py-1 text-[11px] font-medium text-[#0e5138]">
+                      Pet Friendly
                     </span>
-                  )}
-                  {item.listing.amenities.length === 0 && !item.listing.pet_friendly && (
-                    <span className="text-[11px] text-[#6e6e73]">{item.listing.furnishing}</span>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2">
+                <div className="rounded-xl bg-[#f6f3f5] px-3 py-2.5 text-[11px] text-[#414844] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Train aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-[#012d1d]" />
+                    <span className="tabular-nums font-medium text-[#1b1b1d]">
+                      {osm.status === "ok" && osm.nearest_metro
+                        ? `${osm.nearest_metro.name} (${osm.nearest_metro.distance_m}m · ~${osm.nearest_metro.walk_min} min walk)`
+                        : "OpenStreetMap metro data unavailable"}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-[#717973]">
+                    {osm.amenities_within_500m.length > 0
+                      ? `${osm.amenities_within_500m.slice(0, 3).join(" · ")}`
+                      : "OSM verified"}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] pt-2.5">
                   <button
                     type="button"
                     aria-expanded={isExpanded}
                     onClick={() => setExpandedSnapId(isExpanded ? null : item.listing_id)}
-                    className="focus-ring inline-flex min-h-[44px] sm:min-h-[30px] items-center gap-1 rounded-lg px-1 text-[11px] font-medium text-[#424245] hover:text-[#1d1d1f]"
+                    className="focus-ring inline-flex min-h-[44px] sm:min-h-[32px] items-center gap-1 rounded-lg px-2 text-[11px] font-medium text-[#414844] hover:bg-[#f6f3f5] hover:text-[#1b1b1d]"
                   >
                     {isExpanded ? (
                       <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
@@ -267,9 +297,9 @@ function InlineTurnExtras({
                     onClick={() =>
                       setBookingListingId(bookingListingId === item.listing_id ? null : item.listing_id)
                     }
-                    className="focus-ring min-h-[44px] sm:min-h-[30px] rounded-xl bg-[#1b4332] px-3 py-1 text-[11px] font-medium text-white transition hover:bg-[#143326] active:scale-[0.98]"
+                    className="focus-ring min-h-[44px] sm:min-h-[34px] rounded-xl bg-[#012d1d] px-4 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1b4332] active:scale-[0.98]"
                   >
-                    Book Visit
+                    Select for Site Visit
                   </button>
                 </div>
 
@@ -367,46 +397,22 @@ function InlineTurnExtras({
         </div>
       )}
 
-      {(artifact.mcpTrace.length > 0 || artifact.sources.length > 0) && (
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {artifact.mcpTrace.length > 0 && (
-              <button
-                type="button"
-                aria-expanded={showTools}
-                onClick={() => setShowTools((v) => !v)}
-                className="focus-ring inline-flex min-h-[32px] items-center gap-1 rounded-full border border-[#bfd6c9] bg-[#eef5f1] px-2.5 py-0.5 text-[11px] font-medium text-[#1b4332] hover:bg-[#e1efe7]"
-              >
-                <Wrench aria-hidden="true" className="h-3 w-3" />
-                AI, MCP &amp; RAG Trace ({artifact.mcpTrace.length})
-              </button>
-            )}
-            {artifact.sources.map((s) => (
-              <a
-                key={s.chunk_id}
-                href={s.source_url}
-                target="_blank"
-                rel="noreferrer"
-                title={s.excerpt}
-                className="focus-ring inline-flex min-h-[32px] items-center gap-1 rounded-full border border-black/[0.08] bg-[#f5f5f7] px-2.5 py-0.5 text-[11px] font-medium text-[#1d1d1f] hover:border-black/20"
-              >
-                <BookOpen aria-hidden="true" className="h-3 w-3 text-[#1b4332]" />
-                [{s.chunk_id}] {s.section_heading}
-                <ExternalLink aria-hidden="true" className="h-2.5 w-2.5 text-[#6e6e73]" />
-              </a>
-            ))}
-          </div>
-
-          {showTools && artifact.mcpTrace.length > 0 && (
-            <div className="rounded-xl border border-black/[0.08] bg-[#f5f5f7] p-2.5 text-[11px] font-mono text-[#424245] space-y-0.5">
-              {artifact.mcpTrace.map((tr, i) => (
-                <div key={i} className="break-all">
-                  {tr.tool_name}({tr.listing_id || "—"}) &rarr; {tr.status} ({tr.latency_ms}ms
-                  {tr.cached ? ", cached" : ""})
-                </div>
-              ))}
-            </div>
-          )}
+      {artifact.sources.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {artifact.sources.map((s) => (
+            <a
+              key={s.chunk_id}
+              href={s.source_url}
+              target="_blank"
+              rel="noreferrer"
+              title={s.excerpt}
+              className="focus-ring inline-flex min-h-[32px] items-center gap-1 rounded-full border border-black/[0.08] bg-[#f6f3f5] px-2.5 py-0.5 text-[11px] font-medium text-[#1b1b1d] hover:border-black/20"
+            >
+              <BookOpen aria-hidden="true" className="h-3 w-3 text-[#012d1d]" />
+              [{s.chunk_id}] {s.section_heading}
+              <ExternalLink aria-hidden="true" className="h-2.5 w-2.5 text-[#717973]" />
+            </a>
+          ))}
         </div>
       )}
     </div>
@@ -427,10 +433,9 @@ export function VoiceRecorder({
   onTextSubmit,
   onBook,
 }: VoiceRecorderProps) {
-  const [callActive, setCallActive] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [heardSpeechUi, setHeardSpeechUi] = useState(false);
   const [speaking, setSpeaking] = useState(false);
-  const [audioLevel, setAudioLevel] = useState(0);
   const [autoTts, setAutoTts] = useState(true);
   const [micNotice, setMicNotice] = useState<string | null>(null);
 
@@ -439,15 +444,17 @@ export function VoiceRecorder({
   const browserTranscriptRef = useRef<string>("");
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const lastSpokenIdxRef = useRef<number>(-1);
-  const callActiveRef = useRef(false);
+  const utterRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsUrlRef = useRef<string | null>(null);
+  const ttsTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const eqContainerRef = useRef<HTMLSpanElement | null>(null);
+  const micBtnRef = useRef<HTMLButtonElement | null>(null);
+  const emptyMicBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const isBusy = aiStage !== "idle" || !isSessionReady;
-
-  useEffect(() => {
-    callActiveRef.current = callActive;
-  }, [callActive]);
 
   const cleanupAudioMeter = useCallback(() => {
     if (rafRef.current !== null) {
@@ -458,22 +465,55 @@ export function VoiceRecorder({
       audioCtxRef.current.close().catch(() => {});
       audioCtxRef.current = null;
     }
-    setAudioLevel(0);
+    if (micBtnRef.current) micBtnRef.current.style.boxShadow = "";
+    if (emptyMicBtnRef.current) emptyMicBtnRef.current.style.boxShadow = "";
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    if (ttsTimerRef.current !== null) {
+      window.clearTimeout(ttsTimerRef.current);
+      ttsTimerRef.current = null;
+    }
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.src = "";
+      ttsAudioRef.current = null;
+    }
+    if (ttsUrlRef.current) {
+      URL.revokeObjectURL(ttsUrlRef.current);
+      ttsUrlRef.current = null;
+    }
     if (typeof window !== "undefined" && "speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
+    utterRef.current = null;
     setSpeaking(false);
   }, []);
 
   const startListening = useCallback(async () => {
     if (recorderRef.current && recorderRef.current.state === "recording") return;
     setMicNotice(null);
+    setHeardSpeechUi(false);
     stopSpeaking();
+    // Unlock Chrome/Edge Web Speech synthesis within the user gesture
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.resume();
+        const prime = new SpeechSynthesisUtterance("");
+        prime.volume = 0;
+        window.speechSynthesis.speak(prime);
+      } catch {
+        // ignore if unsupported
+      }
+    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "audio/mp4";
       const recorder = new MediaRecorder(stream, { mimeType });
       chunksRef.current = [];
@@ -481,9 +521,10 @@ export function VoiceRecorder({
 
       let heardSpeech = false;
       let silenceStart = 0;
-      let peakRms = 0;
       let speechSilenceTimer: number | null = null;
       const startedAt = performance.now();
+      const SPEECH_RMS_THRESHOLD = 0.015;
+      const SILENCE_TIMEOUT_MS = 1200;
 
       const triggerAutoSend = () => {
         if (speechSilenceTimer !== null) {
@@ -495,6 +536,7 @@ export function VoiceRecorder({
         }
         recognitionRef.current?.stop();
         setRecording(false);
+        setHeardSpeechUi(false);
         cleanupAudioMeter();
       };
 
@@ -545,9 +587,13 @@ export function VoiceRecorder({
         await ctx.resume();
       }
       const source = ctx.createMediaStreamSource(stream);
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.setValueAtTime(120, ctx.currentTime);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      source.connect(analyser);
+      source.connect(highpass);
+      highpass.connect(analyser);
       const buf = new Uint8Array(analyser.frequencyBinCount);
 
       const tick = () => {
@@ -559,18 +605,33 @@ export function VoiceRecorder({
           sum += v * v;
         }
         const rms = Math.sqrt(sum / buf.length);
-        setAudioLevel(Math.min(1, rms * 8));
+        const level = Math.min(1, rms * 8);
+        if (eqContainerRef.current) {
+          const bars = eqContainerRef.current.children;
+          for (let i = 0; i < bars.length; i++) {
+            const bar = bars[i] as HTMLElement;
+            const w = Number(bar.dataset.weight || "0.7");
+            bar.style.height = `${Math.max(4, Math.round(4 + level * 12 * w))}px`;
+          }
+        }
+        if (micBtnRef.current) {
+          micBtnRef.current.style.boxShadow = `0 0 ${10 + Math.round(level * 18)}px rgba(220,38,38,0.45)`;
+        }
+        if (emptyMicBtnRef.current) {
+          emptyMicBtnRef.current.style.boxShadow = `0 0 ${16 + Math.round(level * 28)}px rgba(220,38,38,0.45)`;
+        }
 
         const now = performance.now();
-        if (now - startedAt > 300) {
-          if (rms > peakRms) peakRms = rms;
-          const silenceCutoff = Math.max(0.018, peakRms * 0.35);
-          if (rms > silenceCutoff) {
-            heardSpeech = true;
+        if (now - startedAt > 200) {
+          if (rms > SPEECH_RMS_THRESHOLD) {
+            if (!heardSpeech) {
+              heardSpeech = true;
+              setHeardSpeechUi(true);
+            }
             silenceStart = 0;
           } else if (heardSpeech) {
             if (silenceStart === 0) silenceStart = now;
-            else if (now - silenceStart > 1300) {
+            else if (now - silenceStart >= SILENCE_TIMEOUT_MS) {
               triggerAutoSend();
               return;
             }
@@ -610,7 +671,6 @@ export function VoiceRecorder({
       recorder.start();
       setRecording(true);
     } catch {
-      setCallActive(false);
       setMicNotice("Microphone unavailable (HTTPS or localhost required). Use prompts or type below.");
     }
   }, [cleanupAudioMeter, liveTranscript, onAudioCaptured, onLiveTranscript, onTextSubmit, stopSpeaking]);
@@ -622,34 +682,69 @@ export function VoiceRecorder({
     recognitionRef.current?.stop();
     cleanupAudioMeter();
     setRecording(false);
+    setHeardSpeechUi(false);
   }, [cleanupAudioMeter]);
 
-  const speakText = useCallback(
-    (text: string) => {
-      if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const cleaned = text.replace(/\[[^\]]+\]/g, "").trim();
-      if (!cleaned) return;
-      const utter = new SpeechSynthesisUtterance(cleaned);
-      const voices = window.speechSynthesis.getVoices();
-      const preferred =
-        voices.find((v) => v.lang.startsWith("en-IN")) ||
-        voices.find((v) => v.lang.startsWith("en-GB") || v.lang.startsWith("en-US"));
-      if (preferred) utter.voice = preferred;
-      utter.lang = preferred?.lang || "en-IN";
-      utter.rate = 1.03;
-      utter.onstart = () => setSpeaking(true);
-      utter.onend = () => {
+  const speakText = useCallback(async (text: string) => {
+    const cleaned = text.replace(/\[[^\]]+\]/g, "").trim();
+    if (!cleaned) return;
+    stopSpeaking();
+
+    try {
+      const wavBlob = await synthesizeSpeech(cleaned);
+      if (wavBlob) {
+        const url = URL.createObjectURL(wavBlob);
+        ttsUrlRef.current = url;
+        const audio = new Audio(url);
+        ttsAudioRef.current = audio;
+        audio.onplay = () => setSpeaking(true);
+        audio.onended = () => {
+          stopSpeaking();
+        };
+        audio.onerror = () => {
+          stopSpeaking();
+        };
+        await audio.play();
+        return;
+      }
+    } catch {
+      // Fall back to browser Web Speech API if /api/tts is unavailable
+    }
+
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(cleaned);
+    const voices = window.speechSynthesis.getVoices();
+    const preferred =
+      voices.find((v) => v.lang.startsWith("en-IN")) ||
+      voices.find((v) => v.lang.startsWith("en-GB") || v.lang.startsWith("en-US"));
+    if (preferred) {
+      utter.voice = preferred;
+      utter.lang = preferred.lang;
+    } else {
+      utter.lang = "en-US";
+    }
+    utter.rate = 1.02;
+    utter.volume = 1;
+    utter.onstart = () => setSpeaking(true);
+    utter.onend = () => {
+      utterRef.current = null;
+      setSpeaking(false);
+    };
+    utter.onerror = () => {
+      utterRef.current = null;
+      setSpeaking(false);
+    };
+    utterRef.current = utter;
+    ttsTimerRef.current = window.setTimeout(() => {
+      try {
+        window.speechSynthesis.resume();
+        window.speechSynthesis.speak(utter);
+      } catch {
         setSpeaking(false);
-        if (callActiveRef.current) {
-          startListening();
-        }
-      };
-      utter.onerror = () => setSpeaking(false);
-      window.speechSynthesis.speak(utter);
-    },
-    [startListening]
-  );
+      }
+    }, 60);
+  }, [stopSpeaking]);
 
   useEffect(() => {
     if (!autoTts || turns.length === 0) return;
@@ -667,23 +762,6 @@ export function VoiceRecorder({
       stopListening();
     };
   }, [stopListening, stopSpeaking]);
-
-  function toggleVoiceCall() {
-    if (callActive) {
-      callActiveRef.current = false;
-      setCallActive(false);
-      stopSpeaking();
-      stopListening();
-    } else {
-      callActiveRef.current = true;
-      setCallActive(true);
-      if (turns.length === 0 && autoTts) {
-        speakText("Hi, I'm Property Scout. Tell me what kind of home you're looking for in Bengaluru.");
-      } else {
-        startListening();
-      }
-    }
-  }
 
   const threadMessages = useMemo<ThreadMessageLike[]>(
     () =>
@@ -727,40 +805,36 @@ export function VoiceRecorder({
             <ThreadPrimitive.Empty>
               <div className="my-auto flex flex-col items-center justify-center py-10 text-center">
                 <button
+                  ref={emptyMicBtnRef}
                   type="button"
-                  onClick={toggleVoiceCall}
+                  onClick={() => (recording ? stopListening() : startListening())}
                   disabled={isBusy}
-                  aria-pressed={callActive}
-                  style={
-                    recording
-                      ? { boxShadow: `0 0 ${16 + Math.round(audioLevel * 28)}px rgba(220,38,38,0.45)` }
-                      : undefined
-                  }
+                  aria-pressed={recording}
                   className={`focus-ring mb-6 flex h-16 w-16 items-center justify-center rounded-full border transition active:scale-[0.96] ${
-                    callActive
+                    recording
                       ? "border-red-600 bg-red-600 text-white"
-                      : "border-[#1b4332] bg-[#1b4332] text-white shadow-sm hover:bg-[#143326]"
+                      : "border-[#012d1d] bg-[#012d1d] text-white shadow-sm hover:bg-[#1b4332]"
                   }`}
-                  aria-label={callActive ? "End voice call" : "Start hands-free voice call"}
+                  aria-label={recording ? "Stop listening" : "Tap microphone to speak"}
                 >
-                  {callActive ? (
-                    <PhoneOff aria-hidden="true" className="h-6 w-6" />
+                  {recording ? (
+                    <MicOff aria-hidden="true" className="h-6 w-6" />
                   ) : (
-                    <PhoneCall aria-hidden="true" className="h-6 w-6" />
+                    <Mic aria-hidden="true" className="h-6 w-6" />
                   )}
                 </button>
 
-                <h2 className="text-2xl font-semibold tracking-[-0.025em] text-[#1d1d1f]">
+                <h2 className="text-2xl font-semibold tracking-[-0.025em] text-[#1b1b1d]">
                   Where in Bengaluru would you like to live?
                 </h2>
-                <p className="mt-2 max-w-md text-sm leading-relaxed text-[#6e6e73]">
-                  {callActive
-                    ? recording
-                      ? "Listening. Speak naturally and pause to send."
-                      : speaking
-                      ? "Speaking response..."
-                      : "Voice call active."
-                    : "Start a hands-free voice call above or pick a starting prompt below."}
+                <p className="mt-2 max-w-md text-sm leading-relaxed text-[#717973]">
+                  {recording
+                    ? heardSpeechUi
+                      ? "Hearing you... pause naturally when done to send automatically."
+                      : "Listening... Speak now."
+                    : speaking
+                    ? "Speaking response... tap microphone to interrupt."
+                    : "Tap the microphone and speak naturally — I'll detect your pause and send automatically."}
                 </p>
 
                 <div className="mt-8 grid w-full gap-2.5 sm:grid-cols-2 text-left">
@@ -901,8 +975,8 @@ export function VoiceRecorder({
               <div className="flex items-center gap-2">
                 {recording && (
                   <span className="inline-flex items-center gap-2 rounded-full border border-red-200 bg-red-50 px-3 py-1 font-medium text-red-700">
-                    <AudioEqualizer level={audioLevel} />
-                    {callActive ? "Listening (auto-sends on pause)" : "Listening... tap mic to send"}
+                    <AudioEqualizer containerRef={eqContainerRef} />
+                    {heardSpeechUi ? "Hearing you... (auto-sends on pause)" : "Listening... Speak now"}
                   </span>
                 )}
                 {!recording && aiStage === "transcribing" && (
@@ -961,49 +1035,22 @@ export function VoiceRecorder({
 
           <ComposerPrimitive.Root className="flex items-center gap-2 rounded-3xl border border-black/[0.14] bg-[#fbfbfd] px-2.5 py-1.5 shadow-xs focus-within:border-[#1b4332] focus-within:bg-white">
             <button
+              ref={micBtnRef}
               type="button"
               onClick={() => (recording ? stopListening() : startListening())}
               disabled={isBusy}
               aria-pressed={recording}
-              aria-label={recording ? "Stop voice recording" : "Speak"}
-              style={
-                recording
-                  ? { boxShadow: `0 0 ${10 + Math.round(audioLevel * 18)}px rgba(220,38,38,0.45)` }
-                  : undefined
-              }
+              aria-label={recording ? "Stop voice recording" : "Tap microphone to speak (auto-sends on pause)"}
               className={`focus-ring inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-full transition ${
                 recording
                   ? "bg-red-600 text-white"
-                  : "bg-[#f5f5f7] text-[#424245] hover:bg-[#1b4332] hover:text-white disabled:opacity-40"
+                  : "bg-[#f6f3f5] text-[#414844] hover:bg-[#012d1d] hover:text-white disabled:opacity-40"
               }`}
             >
               {recording ? (
                 <MicOff aria-hidden="true" className="h-4 w-4" />
               ) : (
                 <Mic aria-hidden="true" className="h-4 w-4" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={callActive}
-              onClick={toggleVoiceCall}
-              disabled={isBusy}
-              aria-label={callActive ? "End hands-free voice call" : "Start hands-free voice call"}
-              className={`focus-ring hidden sm:inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
-                callActive
-                  ? "border-red-300 bg-red-50 text-red-700"
-                  : "border-black/[0.08] bg-[#f5f5f7] text-[#424245] hover:border-[#bfd6c9] hover:bg-[#eef5f1] hover:text-[#1b4332]"
-              }`}
-            >
-              {callActive ? (
-                <>
-                  <PhoneOff aria-hidden="true" className="h-3.5 w-3.5" /> End Call
-                </>
-              ) : (
-                <>
-                  <PhoneCall aria-hidden="true" className="h-3.5 w-3.5" /> Call
-                </>
               )}
             </button>
 

@@ -137,3 +137,29 @@ export async function updateBookingStatus(
   if (!res.ok) throw new Error(`Failed to update booking (${res.status})`);
   return res.json();
 }
+
+const ttsBlobCache = new Map<string, Blob>();
+
+export function cleanTtsText(text: string): string {
+  return text.replace(/\[[^\]]+\]/g, "").replace(/[*#_`]/g, "").trim();
+}
+
+export async function synthesizeSpeech(text: string): Promise<Blob | null> {
+  const cleaned = cleanTtsText(text);
+  if (!cleaned) return null;
+  const cached = ttsBlobCache.get(cleaned);
+  if (cached) return cached;
+
+  const res = await fetch(`${API_BASE}/api/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: cleaned }),
+  });
+  if (res.status === 204 || !res.ok) return null;
+  const blob = await res.blob();
+  if (blob.size > 0) {
+    ttsBlobCache.set(cleaned, blob);
+    return blob;
+  }
+  return null;
+}

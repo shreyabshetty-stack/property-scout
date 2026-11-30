@@ -52,6 +52,22 @@ MUST_HAVE_ALIASES: dict[str, str] = {
 }
 
 
+NEIGHBORHOOD_STT_ALIASES: dict[str, tuple[str, ...]] = {
+    "Koramangala": ("koramangala", "kormangala", "koramangla", "kormangla", "koramangalam"),
+    "Indiranagar": ("indiranagar", "indranagar", "indira nagar", "indra nagar"),
+    "HSR Layout": ("hsr layout", "hsr"),
+}
+
+
+def _match_canonical_neighborhoods(text: str) -> list[str]:
+    low = text.lower()
+    found: list[str] = []
+    for canonical, aliases in NEIGHBORHOOD_STT_ALIASES.items():
+        if any(alias in low for alias in aliases) and canonical not in found:
+            found.append(canonical)
+    return found
+
+
 class PropertyScoutOrchestrator:
     """Coordinates intent routing, deterministic filtering/edits, MCP, RAG, and booking."""
 
@@ -205,8 +221,8 @@ class PropertyScoutOrchestrator:
 
     def _merge_preferences(self, prefs: Preferences, extracted: dict) -> None:
         for area in extracted.get("neighborhoods") or []:
-            for canonical in ("Koramangala", "Indiranagar", "HSR Layout"):
-                if canonical.lower() in str(area).lower() and canonical not in prefs.neighborhoods:
+            for canonical in _match_canonical_neighborhoods(str(area)):
+                if canonical not in prefs.neighborhoods:
                     prefs.neighborhoods.append(canonical)
         if extracted.get("bhk") is not None:
             try:
@@ -247,11 +263,9 @@ class PropertyScoutOrchestrator:
 
     def _extract_preferences(self, text: str, prefs: Preferences) -> None:
         low = text.lower()
-        for area in ("Koramangala", "Indiranagar", "HSR Layout"):
-            if area.lower() in low and area not in prefs.neighborhoods:
-                prefs.neighborhoods.append(area)
-        if "hsr" in low and "HSR Layout" not in prefs.neighborhoods:
-            prefs.neighborhoods.append("HSR Layout")
+        for canonical in _match_canonical_neighborhoods(low):
+            if canonical not in prefs.neighborhoods:
+                prefs.neighborhoods.append(canonical)
 
         bhk_match = re.search(r"(\d)\s*bhk", low)
         if bhk_match:
