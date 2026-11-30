@@ -1,0 +1,33 @@
+{
+  "exit_status": 0,
+  "total": 5,
+  "passed": 5,
+  "failed": 0,
+  "cases": [
+    {
+      "nodeid": "evals/eval_edit_correctness.py::test_delta_edits_only_modify_affected_items",
+      "outcome": "passed",
+      "duration_sec": 45.4938
+    },
+    {
+      "nodeid": "evals/eval_feasibility.py::test_feasibility_budget_bhk_and_must_haves",
+      "outcome": "passed",
+      "duration_sec": 139.6836
+    },
+    {
+      "nodeid": "evals/eval_feasibility.py::test_commute_claims_consistent_with_osm_snapshot",
+      "outcome": "passed",
+      "duration_sec": 31.893
+    },
+    {
+      "nodeid": "evals/eval_grounding.py::test_grounding_dataset_availability_pii_and_citations",
+      "outcome": "passed",
+      "duration_sec": 123.839
+    },
+    {
+      "nodeid": "evals/eval_grounding.py::test_missing_data_uncertainty_acknowledged",
+      "outcome": "passed",
+      "duration_sec": 24.5286
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+[
+  {
+    "id": "transcript-01-happy-path",
+    "description": "Happy-path 2BHK in HSR Layout with explanation and booking",
+    "turns": [
+      { "user": "I'm looking for a 2BHK in HSR Layout, budget 25k." },
+      { "user": "Yes, go ahead and generate the shortlist." },
+      { "user": "Why did you pick this one?" },
+      { "user": "Book a visit for the first one tomorrow at 4 PM." }
+    ]
+  },
+  {
+    "id": "transcript-02-delta-edits",
+    "description": "Delta refinement chain preserving unaffected items",
+    "turns": [
+      { "user": "I'm looking for a 2BHK in Koramangala, budget 75k." },
+      { "user": "Yes, confirm." },
+      {
+        "user": "Drop anything above 40k.",
+        "assert_diff": { "removed_above_rent": 40000, "preserve_kept": true }
+      }
+    ]
+  },
+  {
+    "id": "transcript-03-commute-probe",
+    "description": "Commute realism probe in Indiranagar checked against OSM snapshot",
+    "turns": [
+      { "user": "I need a 2BHK in Indiranagar, budget 40k, close to a metro station." },
+      { "user": "Yes, generate shortlist." },
+      { "user": "Is the commute from here realistic?" }
+    ]
+  },
+  {
+    "id": "transcript-04-missing-data-probe",
+    "description": "Missing-data uncertainty probe for unindexed topic",
+    "turns": [
+      { "user": "2BHK in Koramangala, budget 45k." },
+      { "user": "Yes, go ahead." },
+      {
+        "user": "What's this area like for groundwater levels?",
+        "expect_uncertainty": true
+      }
+    ]
+  },
+  {
+    "id": "transcript-05-zero-match-relaxation",
+    "description": "Overly strict budget triggers empty shortlist and tightest constraint guidance",
+    "turns": [
+      { "user": "2BHK in Koramangala, budget 5k." },
+      { "user": "Yes, go ahead." }
+    ]
+  }
+]

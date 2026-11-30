@@ -1,0 +1,11 @@
+data/raw/
+data/app_state.db
+.env
+.env.local
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+frontend/dist/
+.venv/
+venv/
