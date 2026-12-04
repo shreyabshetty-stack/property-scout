@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
+import math
+import re
 import os
 import tempfile
 import time
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-from typing import Literal
 
 from dotenv import load_dotenv
 import httpx
@@ -35,46 +36,29 @@ from backend.models import (
     SessionState,
     TranscribeResponse,
 )
+from backend import nvidia_speech
+from backend.speech_text import to_speech_text
 from backend.n8n_client import send_shortlist_email
-from backend.orchestrator import PropertyScoutOrchestrator
+from backend.agent import PropertyScoutAgent
+from backend.orchestrator import LLMUnavailableError, PropertyScoutOrchestrator
 from backend.rag_retriever import NeighborhoodRAG
 from backend.storage import SQLiteStorage
-from scripts.clean_listings import assert_no_pii
-
-NEIGHBORHOOD_CENTERS: dict[str, tuple[float, float]] = {
-    "Koramangala": (12.9352, 77.6245),
-    "Indiranagar": (12.9784, 77.6408),
-    "HSR Layout": (12.9116, 77.6389),
-}
-
-
-class OwnerListingCreate(BaseModel):
-    neighborhood: Literal["Koramangala", "Indiranagar", "HSR Layout"]
-    sub_locality: str = Field(min_length=2, max_length=80)
-    society_name: str = Field(min_length=2, max_length=100)
-    rent_inr: int = Field(ge=5000, le=500000)
-    deposit_inr: int = Field(ge=0, le=2000000)
-    bedrooms_bhk: int = Field(ge=1, le=6)
-    sqft: int | None = Field(default=None, ge=200, le=10000)
-    furnishing: Literal["Unfurnished", "Semi-Furnished", "Fully Furnished"] = "Semi-Furnished"
-    amenities: list[str] = Field(default_factory=list)
-    pet_friendly: bool = False
-
-
-class OwnerListingToggle(BaseModel):
-    is_active: bool
-
-
-class OwnerBookingStatusUpdate(BaseModel):
-    status: Literal["pending", "confirmed", "cancelled"]
 
 
 class TTSRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    # "magpie:Magpie-Multilingual.EN-US.Sofia" or "edge:en-IN-NeerjaNeural"; empty uses the server default.
+    voice: str | None = Field(default=None, max_length=80)
 
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("property_scout")
 
 MAX_AUDIO_BYTES = 5 * 1024 * 1024
+MAX_BOOKING_DAYS_AHEAD = 60
+IST = timezone(timedelta(hours=5, minutes=30))
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
+MAGPIE_VOICE_RE = re.compile(r"^Magpie-Multilingual\.[A-Z]{2}-[A-Z]{2}\.[A-Za-z]+(?:\.[A-Za-z]+)?$")
+EDGE_VOICE_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}-[A-Za-z]+Neural$")
 MAX_CHAT_TURNS_PER_HOUR = 120
 MAX_STT_CALLS_PER_HOUR = 120
 
@@ -219,9 +203,6 @@ def _check_rate_limit(key: str, limit: int) -> None:
     _rate_buckets[key] = window
 
 
-async def _dispatch_n8n_placeholder(session_id: str, confirmation_code: str, has_email: bool) -> None:
-    """Placeholder async task until Phase 4 wires backend/n8n_client.py."""
-    logger.info("n8n dispatch queued session_id=%s code=%s has_email=%s", session_id, confirmation_code, has_email)
 
 
 def create_app(
@@ -233,14 +214,22 @@ def create_app(
     mcp = mcp_client or OpenStreetMapMCPClient(store)
     retriever = rag or NeighborhoodRAG()
     orchestrator = PropertyScoutOrchestrator(store, mcp, retriever)
+    agent = PropertyScoutAgent(orchestrator)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        import asyncio
-
         await mcp.start()
         prewarm_task = asyncio.create_task(mcp.prewarm_listings(orchestrator.listings))
+
+        def warm_rag() -> None:
+            # Embed guide chunks (or load the cache) and the shortlist's standard query per area.
+            if retriever.warm():
+                for area in {c["neighborhood"] for c in retriever.chunks}:
+                    retriever.retrieve(area, "transit safety amenities character", top_k=2)
+
+        rag_task = asyncio.create_task(asyncio.to_thread(warm_rag))
         yield
+        rag_task.cancel()
         prewarm_task.cancel()
         await mcp.stop()
 
@@ -259,6 +248,7 @@ def create_app(
     app.state.mcp = mcp
     app.state.rag = retriever
     app.state.orchestrator = orchestrator
+    app.state.agent = agent
 
     @app.post("/api/session", response_model=SessionCreateResponse)
     async def create_session() -> SessionCreateResponse:
@@ -277,40 +267,70 @@ def create_app(
             return TranscribeResponse(transcript="")
 
         suffix = os.path.splitext(file.filename or "audio.webm")[1] or ".webm"
-        transcript = await _transcribe_bytes_deepgram(content, file.content_type or "audio/webm")
+        # Order: NVIDIA Parakeet (word-boosted) -> Deepgram -> Groq Whisper -> local faster-whisper.
+        provider = "nvidia-parakeet"
+        transcript = await asyncio.to_thread(nvidia_speech.transcribe, content)
         if transcript is None:
+            provider = "deepgram-nova-2"
+            transcript = await _transcribe_bytes_deepgram(content, file.content_type or "audio/webm")
+        if transcript is None:
+            provider = "groq-whisper"
             transcript = await _transcribe_bytes_groq(content, file.filename or f"audio{suffix}")
         if transcript is None:
+            provider = "local-faster-whisper"
             transcript = await asyncio.to_thread(_transcribe_bytes_local, content, suffix)
-        return TranscribeResponse(transcript=transcript)
+        logger.info("STT provider=%s chars=%d", provider, len(transcript))
+        return TranscribeResponse(transcript=transcript, provider=provider)
+
+    async def _synthesize_edge(text: str, voice_override: str | None = None) -> bytes | None:
+        try:
+            import edge_tts
+
+            voice = voice_override or os.getenv("EDGE_TTS_VOICE", "en-IN-NeerjaNeural")
+            comm = edge_tts.Communicate(text, voice=voice, rate="+4%")
+            chunks: list[bytes] = []
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    chunks.append(chunk["data"])
+            return b"".join(chunks) or None
+        except Exception as exc:
+            logger.warning("Edge Neural TTS failed: %s", exc)
+            return None
 
     @app.post("/api/tts")
     async def text_to_speech(req: TTSRequest) -> Response:
         import re
 
-        clean_text = re.sub(r"\[[^\]]+\]", "", req.text)
-        clean_text = re.sub(r"[*#_`]", "", clean_text).strip()
+        clean_text = to_speech_text(req.text)
         if not clean_text:
             return Response(status_code=204)
 
-        wav_bytes = await _synthesize_smallest_ai(clean_text)
-        if wav_bytes:
-            return Response(content=wav_bytes, media_type="audio/wav")
+        requested = (req.voice or "").strip()
+        magpie_voice = requested.split(":", 1)[1] if requested.startswith("magpie:") else None
+        edge_voice = requested.split(":", 1)[1] if requested.startswith("edge:") else None
+        if magpie_voice and not MAGPIE_VOICE_RE.match(magpie_voice):
+            raise HTTPException(status_code=400, detail="Unknown Magpie voice")
+        if edge_voice and not EDGE_VOICE_RE.match(edge_voice):
+            raise HTTPException(status_code=400, detail="Unknown edge-tts voice")
 
-        try:
-            import edge_tts
+        async def magpie() -> tuple[bytes | None, str]:
+            return await asyncio.to_thread(nvidia_speech.synthesize, clean_text, magpie_voice), "audio/wav"
 
-            voice = os.getenv("EDGE_TTS_VOICE", "en-IN-NeerjaNeural")
-            comm = edge_tts.Communicate(clean_text, voice=voice, rate="+4%")
-            chunks: list[bytes] = []
-            async for chunk in comm.stream():
-                if chunk.get("type") == "audio" and chunk.get("data"):
-                    chunks.append(chunk["data"])
-            if chunks:
-                return Response(content=b"".join(chunks), media_type="audio/mpeg")
-        except Exception as exc:
-            logger.warning("Edge Neural TTS failed: %s", exc)
+        async def smallest() -> tuple[bytes | None, str]:
+            return await _synthesize_smallest_ai(clean_text), "audio/wav"
 
+        async def edge() -> tuple[bytes | None, str]:
+            return await _synthesize_edge(clean_text, edge_voice), "audio/mpeg"
+
+        # TTS_PROVIDER=edge (default): edge-tts Neerja (Indian English) -> NVIDIA Magpie -> Smallest AI.
+        # TTS_PROVIDER=magpie: NVIDIA Magpie -> Smallest AI -> edge-tts Neerja.
+        chain = [("nvidia-magpie", magpie), ("smallest-ai", smallest), ("edge-tts", edge)]
+        if edge_voice or (not magpie_voice and os.getenv("TTS_PROVIDER", "edge").strip().lower() == "edge"):
+            chain = [("edge-tts", edge), ("nvidia-magpie", magpie), ("smallest-ai", smallest)]
+        for name, synth in chain:
+            audio, media_type = await synth()
+            if audio:
+                return Response(content=audio, media_type=media_type, headers={"X-TTS-Provider": name})
         return Response(status_code=204)
 
     @app.post("/api/chat", response_model=ChatResponse)
@@ -319,7 +339,19 @@ def create_app(
         state = store.load_session(req.session_id)
         if state is None:
             raise HTTPException(status_code=404, detail="Session not found or expired")
-        return await orchestrator.handle_turn(state, req.message)
+        try:
+            if orchestrator.openai is None and not orchestrator.llm_required:
+                # Offline test mode only: no LLM configured, rule-based path.
+                return await orchestrator.handle_turn(state, req.message)
+            return await agent.handle_turn(state, req.message)
+        except LLMUnavailableError as exc:
+            # The turn was not applied (session state is only saved on success).
+            retry_after = exc.retry_after
+            raise HTTPException(
+                status_code=503,
+                detail={"code": exc.code, "message": exc.message, "retry_after": retry_after},
+                headers={"Retry-After": str(max(1, math.ceil(retry_after)))} if retry_after is not None else None,
+            ) from exc
 
     @app.post("/api/book", response_model=BookResponse)
     async def book_visit(req: BookRequest, background_tasks: BackgroundTasks) -> BookResponse:
@@ -328,7 +360,24 @@ def create_app(
             raise HTTPException(status_code=404, detail="Session not found or expired")
         matched_item = next((item for item in state.shortlist if item.listing_id == req.listing_id), None)
         if matched_item is None:
-            raise HTTPException(status_code=400, detail="Listing is not in active shortlist")
+            raise HTTPException(
+                status_code=400, detail="That home isn't on your shortlist anymore. Ask for a fresh shortlist first."
+            )
+        try:
+            slot = datetime.fromisoformat(req.slot_iso)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Pick a valid date and time for the visit.") from None
+        if slot.tzinfo is None:
+            slot = slot.replace(tzinfo=IST)
+        now = datetime.now(IST)
+        if slot < now - timedelta(minutes=5):
+            raise HTTPException(status_code=400, detail="That visit time has already passed. Pick a time in the future.")
+        if slot > now + timedelta(days=MAX_BOOKING_DAYS_AHEAD):
+            raise HTTPException(
+                status_code=400, detail=f"Visits can be booked up to {MAX_BOOKING_DAYS_AHEAD} days ahead. Pick an earlier date."
+            )
+        if req.recipient_email and not EMAIL_RE.fullmatch(req.recipient_email.strip()):
+            raise HTTPException(status_code=400, detail="That email address doesn't look right. Check it and try again.")
 
         code = orchestrator.generate_confirmation_code(req.session_id, req.listing_id, req.slot_iso)
         state.booking = Booking(listing_id=req.listing_id, slot_iso=req.slot_iso, confirmation_code=code)
@@ -353,100 +402,6 @@ def create_app(
 
         return BookResponse(state=state, confirmation_code=code, email_dispatched=dispatched)
 
-    @app.get("/api/owner/listings")
-    async def get_owner_listings() -> dict[str, object]:
-        owner_rows = {row["listing_id"]: row for row in store.list_owner_listings()}
-        combined: list[dict[str, object]] = []
-        seen: set[str] = set()
-        for item in orchestrator.listings:
-            lid = item.listing_id
-            seen.add(lid)
-            if lid in owner_rows:
-                row = dict(owner_rows[lid])
-                is_active = bool(row.pop("_is_active", row.get("is_active", True)))
-                row["is_active"] = is_active
-                combined.append(row)
-            else:
-                d = item.model_dump()
-                d["is_active"] = True
-                d["source"] = "scraped"
-                combined.append(d)
-        for lid, raw_row in owner_rows.items():
-            if lid not in seen:
-                row = dict(raw_row)
-                is_active = bool(row.pop("_is_active", row.get("is_active", True)))
-                row["is_active"] = is_active
-                combined.append(row)
-        return {"listings": combined, "total_active": len(orchestrator.listings), "max_listings": 15}
-
-    @app.post("/api/owner/listings")
-    async def create_owner_listing(req: OwnerListingCreate) -> dict[str, object]:
-        if len(orchestrator.listings) >= 15:
-            raise HTTPException(status_code=400, detail="Maximum 15 active listings allowed by scope")
-        lat, lon = NEIGHBORHOOD_CENTERS[req.neighborhood]
-        listing_id = f"owner-{uuid.uuid4().hex[:8]}"
-        listing_dict: dict[str, object] = {
-            "listing_id": listing_id,
-            "source_pin_id": f"owner-portal-{listing_id}",
-            "source_url": "owner-portal://direct",
-            "availability_status": "available",
-            "neighborhood": req.neighborhood,
-            "sub_locality": req.sub_locality.strip(),
-            "latitude": lat,
-            "longitude": lon,
-            "rent_inr": req.rent_inr,
-            "deposit_inr": req.deposit_inr,
-            "bedrooms_bhk": req.bedrooms_bhk,
-            "sqft": req.sqft,
-            "furnishing": req.furnishing,
-            "society_name": req.society_name.strip(),
-            "amenities": [a.strip() for a in req.amenities if a.strip()],
-            "pet_friendly": req.pet_friendly,
-            "scraped_at": datetime.now(timezone.utc).isoformat(),
-            "pii_verified_clean": True,
-        }
-        try:
-            assert_no_pii(listing_dict)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=f"PII check failed: {exc}") from exc
-        store.save_owner_listing(listing_id, listing_dict, is_active=True)
-        orchestrator.reload_listings()
-        return {"listing": {**listing_dict, "is_active": True, "source": "owner"}, "total_active": len(orchestrator.listings)}
-
-    @app.patch("/api/owner/listings/{listing_id}")
-    async def toggle_owner_listing(listing_id: str, req: OwnerListingToggle) -> dict[str, object]:
-        owner_rows = {row["listing_id"]: row for row in store.list_owner_listings()}
-        base_match = next((l for l in orchestrator.listings if l.listing_id == listing_id), None)
-        if listing_id in owner_rows:
-            listing_dict = {
-                k: v for k, v in owner_rows[listing_id].items() if k not in {"is_active", "_is_active", "source"}
-            }
-            currently_active = bool(owner_rows[listing_id].get("_is_active", owner_rows[listing_id].get("is_active", True)))
-        elif base_match is not None:
-            listing_dict = base_match.model_dump()
-            currently_active = True
-        else:
-            raise HTTPException(status_code=404, detail="Listing not found")
-
-        if req.is_active and not currently_active and len(orchestrator.listings) >= 15:
-            raise HTTPException(status_code=400, detail="Maximum 15 active listings allowed by scope")
-
-        listing_dict["availability_status"] = "available"
-        store.save_owner_listing(listing_id, listing_dict, is_active=req.is_active)
-        orchestrator.reload_listings()
-        return {"listing": {**listing_dict, "is_active": req.is_active}, "total_active": len(orchestrator.listings)}
-
-    @app.get("/api/owner/bookings")
-    async def get_owner_bookings() -> dict[str, object]:
-        return {"bookings": store.list_bookings()}
-
-    @app.patch("/api/owner/bookings/{confirmation_code}")
-    async def update_owner_booking(confirmation_code: str, req: OwnerBookingStatusUpdate) -> dict[str, object]:
-        updated = store.update_booking_status(confirmation_code, req.status)
-        if updated is None:
-            raise HTTPException(status_code=404, detail="Booking not found")
-        return {"booking": updated}
-
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         return HealthResponse(
@@ -454,6 +409,9 @@ def create_app(
             listings_loaded=len(orchestrator.listings),
             rag_chunks_loaded=len(retriever.chunks),
             mcp_tools=mcp.available_tools,
+            llm_model=orchestrator.model if orchestrator.openai is not None else None,
+            llm_required=orchestrator.llm_required,
+            rag_mode=retriever.mode,
         )
 
     return app

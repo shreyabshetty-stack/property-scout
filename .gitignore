@@ -9,3 +9,6 @@ node_modules/
 frontend/dist/
 .venv/
 venv/
+
+# Local TTS voice comparison clips
+voice-samples/

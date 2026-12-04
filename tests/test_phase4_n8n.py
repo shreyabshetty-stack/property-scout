@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import json
 import logging
 from pathlib import Path
@@ -56,7 +58,7 @@ def test_booking_succeeds_even_when_n8n_is_unreachable(
             json={
                 "session_id": sid,
                 "listing_id": lid,
-                "slot_iso": "2026-09-18T16:00:00+05:30",
+                "slot_iso": (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=1)).isoformat(),
                 "recipient_email": "renter@example.com",
             },
         )

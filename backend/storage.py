@@ -13,7 +13,8 @@ from backend.models import SessionState
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "app_state.db"
 SESSION_TTL_SECONDS = 24 * 3600
-OSM_CACHE_TTL_SECONDS = 24 * 3600
+# Metro stations and shops change slowly, and the public Overpass API is slow; keep a week.
+OSM_CACHE_TTL_SECONDS = int(os.getenv("OSM_CACHE_TTL_SECONDS", str(7 * 24 * 3600)))
 
 
 class SQLiteStorage:

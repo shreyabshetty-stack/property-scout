@@ -94,6 +94,7 @@ class Citation(BaseModel):
     source_url: str
     section_heading: str
     excerpt: str
+    score: float | None = None
 
 
 class ShortlistItem(BaseModel):
@@ -154,11 +155,12 @@ class SessionCreateResponse(BaseModel):
 
 class TranscribeResponse(BaseModel):
     transcript: str
+    provider: str | None = None
 
 
 class ChatRequest(BaseModel):
-    session_id: str
-    message: str
+    session_id: str = Field(max_length=64)
+    message: str = Field(max_length=1000)
 
 
 class ChatResponse(BaseModel):
@@ -170,10 +172,10 @@ class ChatResponse(BaseModel):
 
 
 class BookRequest(BaseModel):
-    session_id: str
-    listing_id: str
-    slot_iso: str
-    recipient_email: str | None = None
+    session_id: str = Field(max_length=64)
+    listing_id: str = Field(max_length=40)
+    slot_iso: str = Field(max_length=40)
+    recipient_email: str | None = Field(default=None, max_length=254)
 
 
 class BookResponse(BaseModel):
@@ -187,3 +189,6 @@ class HealthResponse(BaseModel):
     listings_loaded: int
     rag_chunks_loaded: int
     mcp_tools: list[str] = Field(default_factory=list)
+    llm_model: str | None = None
+    llm_required: bool = True
+    rag_mode: str = "bm25"

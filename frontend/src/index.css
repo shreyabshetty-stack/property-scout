@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+/* The search rail appears only on screens that are both wide and tall enough; phones in
+   landscape (wide but short) keep the phone layout with the bottom sheet. */
+@custom-variant rail {
+  @media (min-width: 768px) and (min-height: 560px) {
+    @slot;
+  }
+}
+
 @theme {
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -39,15 +47,121 @@ body {
   box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px var(--brand-primary);
 }
 
-@keyframes message-in {
+/* ------------------------------------------------------------------------------------------
+   Motion system. Everything animates transform/opacity (composited, 60fps). Arrivals use an
+   expo ease-out; exits are faster than entrances; loops run only while their state is active.
+   ------------------------------------------------------------------------------------------ */
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-press: 120ms;
+  --dur-state: 220ms;
+  --dur-enter: 420ms;
+}
+
+::selection {
+  background: var(--brand-tint);
+  color: var(--brand-primary);
+}
+
+/* Press feedback for every tappable control. */
+.press {
+  transition:
+    transform var(--dur-press) var(--ease-out-expo),
+    background-color var(--dur-state) ease,
+    color var(--dur-state) ease,
+    border-color var(--dur-state) ease,
+    box-shadow var(--dur-state) ease,
+    opacity var(--dur-state) ease;
+}
+.press:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+/* Messages: replies arrive from the assistant's side, the renter's words from theirs. */
+@keyframes user-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(10px, 6px, 0) scale(0.98);
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+}
+@keyframes assistant-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-6px, 8px, 0);
   }
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes status-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+}
+
+.animate-user-in {
+  transform-origin: bottom right;
+  animation: user-in var(--dur-enter) var(--ease-out-expo) both;
+}
+.animate-assistant-in,
+.animate-message-in {
+  animation: assistant-in var(--dur-enter) var(--ease-out-expo) both;
+}
+/* Cascades (cards, chips): set --i on each item; delay is capped so lists never drag. */
+.animate-rise-in {
+  animation: rise-in 480ms var(--ease-out-expo) both;
+  animation-delay: calc(min(var(--i, 0), 5) * 70ms);
+}
+.animate-chip-in {
+  animation: rise-in 360ms var(--ease-out-expo) both;
+  animation-delay: calc(min(var(--i, 0), 6) * 35ms + 80ms);
+}
+.animate-status-in {
+  animation: status-in var(--dur-state) var(--ease-out-expo) both;
+}
+.animate-fade-in {
+  animation: fade-in var(--dur-state) ease both;
+}
+
+/* Highlight a card the renter jumped to from the sidebar. */
+@keyframes card-flash {
+  0%,
+  35% {
+    box-shadow: 0 0 0 2px var(--brand-hover), 0 10px 28px -14px rgba(1, 45, 29, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+.card-flash {
+  animation: card-flash 1400ms var(--ease-out-expo) both;
+}
+
+/* Expand/collapse without animating height: grid rows 0fr -> 1fr. */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 320ms var(--ease-out-expo),
+    opacity 200ms ease;
+}
+.collapse-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.collapse-grid > * {
+  min-height: 0;
+  overflow: hidden;
 }
 
 @keyframes typing-dot {
@@ -60,11 +174,6 @@ body {
     transform: translateY(-2px);
   }
 }
-
-.animate-message-in {
-  animation: message-in 220ms var(--ease-out-quart) both;
-}
-
 .animate-dot-1 {
   animation: typing-dot 1.2s infinite ease-in-out;
 }
@@ -75,13 +184,287 @@ body {
   animation: typing-dot 1.2s 0.3s infinite ease-in-out;
 }
 
+/* ------------------------------------------------------------------------------------------
+   Voice orb: one control whose motion is its state.
+   idle      slow breath          listening  rings follow the live mic level (--level, 0..1)
+   thinking  orbiting arc         speaking   rings follow the reply's audio level + ripples
+   ------------------------------------------------------------------------------------------ */
+.voice-orb {
+  --level: 0;
+  --orb-size: 64px;
+  --orb-core: var(--brand-primary);
+  --orb-glow: 27, 67, 50; /* rgb of --brand-hover */
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--orb-size);
+  height: var(--orb-size);
+  isolation: isolate;
+}
+.voice-orb--lg {
+  --orb-size: 112px;
+}
+.voice-orb[data-state="listening"] {
+  --orb-core: #c2410c;
+  --orb-glow: 194, 65, 12;
+}
+
+.orb-core {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  color: #fff;
+  background: var(--orb-core);
+  box-shadow:
+    0 10px 24px -10px rgba(var(--orb-glow), 0.55),
+    0 2px 6px -2px rgba(var(--orb-glow), 0.35);
+  transform: scale(calc(1 + var(--level) * 0.06));
+  transition:
+    background-color 260ms ease,
+    box-shadow 260ms ease,
+    transform 90ms linear;
+}
+.orb-core:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--orb-core) 88%, white);
+}
+.orb-core:active:not(:disabled) {
+  transform: scale(0.94);
+  transition-duration: var(--dur-press);
+}
+.orb-core:disabled {
+  cursor: default;
+}
+
+.orb-icon {
+  display: grid;
+  place-items: center;
+  animation: status-in 260ms var(--ease-out-expo) both;
+}
+
+.orb-ring {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: 9999px;
+  background: rgba(var(--orb-glow), 0.16);
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition: transform 90ms linear, opacity 260ms ease, background-color 260ms ease;
+}
+.orb-ring--2 {
+  background: rgba(var(--orb-glow), 0.08);
+}
+
+.voice-orb[data-state="idle"] .orb-ring--1 {
+  animation: orb-breathe 3.6s ease-in-out infinite;
+}
+.voice-orb[data-state="idle"] .orb-ring--2 {
+  animation: orb-breathe 3.6s ease-in-out 1.8s infinite;
+}
+@keyframes orb-breathe {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.0;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 1;
+  }
+}
+
+/* Listening / speaking: rings are driven frame-by-frame by --level (set from an AnalyserNode). */
+.voice-orb[data-state="listening"] .orb-ring--1,
+.voice-orb[data-state="speaking"] .orb-ring--1 {
+  transform: scale(calc(1.08 + var(--level) * 0.42));
+  opacity: 1;
+}
+.voice-orb[data-state="listening"] .orb-ring--2,
+.voice-orb[data-state="speaking"] .orb-ring--2 {
+  transform: scale(calc(1.2 + var(--level) * 0.8));
+  opacity: 1;
+}
+.voice-orb[data-state="speaking"] .orb-ripple {
+  animation: orb-ripple 1.8s var(--ease-out-expo) infinite;
+}
+.orb-ripple {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 9999px;
+  border: 1.5px solid rgba(var(--orb-glow), 0.35);
+  opacity: 0;
+  pointer-events: none;
+}
+@keyframes orb-ripple {
+  from {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+
+/* Thinking: an arc orbits the core. Only rotation animates. */
+.orb-arc {
+  position: absolute;
+  inset: -6px;
+  z-index: 1;
+  border-radius: 9999px;
+  background: conic-gradient(from 0deg, transparent 0 62%, rgba(var(--orb-glow), 0.85) 88%, transparent 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+.voice-orb[data-state="thinking"] .orb-arc {
+  opacity: 1;
+  animation: orb-spin 1.1s linear infinite;
+}
+.voice-orb[data-state="thinking"] .orb-ring--1 {
+  transform: scale(1.1);
+  opacity: 0.6;
+}
+@keyframes orb-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------
+   Bottom sheet (phones): the search summary slides up from the thumb zone.
+   ------------------------------------------------------------------------------------------ */
+.sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: 0;
+  width: 100%;
+  max-width: 100%;
+  max-height: 85dvh;
+  padding: 0;
+  border: 0;
+  border-radius: 20px 20px 0 0;
+  background: var(--surface-sidebar);
+  color: var(--text-primary);
+  box-shadow: 0 -16px 40px -16px rgba(1, 45, 29, 0.3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.sheet::backdrop {
+  background: rgba(8, 20, 14, 0.38);
+}
+.sheet[open] {
+  animation: sheet-up 420ms var(--ease-out-expo) both;
+}
+.sheet[open]::backdrop {
+  animation: fade-in 240ms ease both;
+}
+.sheet[data-closing="true"] {
+  animation: sheet-down 200ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+.sheet[data-closing="true"]::backdrop {
+  animation: fade-out 200ms ease both;
+}
+.sheet-panel {
+  padding: 6px 20px max(24px, env(safe-area-inset-bottom));
+}
+@keyframes sheet-up {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+@keyframes sheet-down {
+  to {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Touchscreens (any width): every tappable control is at least 44px tall. */
+@media (pointer: coarse) {
+  .press {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* Short viewports (phones in landscape): a smaller orb keeps the conversation visible. */
+@media (max-height: 520px) {
+  .voice-orb--lg {
+    --orb-size: 72px;
+  }
+  .voice-orb {
+    --orb-size: 52px;
+  }
+}
+
+/* Horizontal chip rail on phones: scrollable, no visible bar. */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Thin custom scrollbar in the palette. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(1, 45, 29, 0.18) transparent;
+}
+
+/* Reduced motion: no spatial movement or loops; keep fades and state colour changes. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+  .animate-user-in,
+  .animate-assistant-in,
+  .animate-message-in,
+  .animate-rise-in,
+  .animate-chip-in,
+  .animate-status-in,
+  .orb-icon {
+    animation-name: fade-in;
+    animation-delay: 0ms;
+  }
+  .orb-ring,
+  .orb-ripple,
+  .orb-arc,
+  .animate-dot-1,
+  .animate-dot-2,
+  .animate-dot-3 {
+    animation: none !important;
+  }
+  .orb-ring {
+    transform: none !important;
+  }
+  .voice-orb[data-state="thinking"] .orb-arc {
+    opacity: 0.6;
+  }
+  .sheet[open],
+  .sheet[data-closing="true"] {
+    animation-name: fade-in;
+  }
+  .sheet[data-closing="true"] {
+    animation-name: fade-out;
+  }
+  .orb-core,
+  .press,
+  .collapse-grid {
+    transition-property: background-color, color, opacity, box-shadow;
+  }
+  .press:active:not(:disabled),
+  .orb-core:active:not(:disabled) {
+    transform: none;
+  }
+  html {
+    scroll-behavior: auto;
   }
 }

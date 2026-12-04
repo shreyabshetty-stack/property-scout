@@ -1,46 +1,85 @@
 import { useCallback, useEffect, useState } from "react";
-import { Compass, Plus } from "lucide-react";
-import { bookVisit, createSession, sendChat, synthesizeSpeech, transcribeAudio } from "./api";
-import { OwnerPortal } from "./components/OwnerPortal";
+import { AlertCircle, Compass, Plus, WifiOff, X } from "lucide-react";
+import {
+  bookVisit,
+  ChatError,
+  createSession,
+  isSpeechEnabled,
+  sendChat,
+  splitForSpeech,
+  synthesizeSpeech,
+  transcribeAudio,
+} from "./api";
+import { MobileSummarySheet, Sidebar } from "./components/Sidebar";
 import { VoiceRecorder, type AIUiStage, type TurnArtifact } from "./components/VoiceRecorder";
-import type { SessionState } from "./types";
+import type { ChatResponse, SessionState } from "./types";
+
+const MAX_AUTO_RETRIES = 1;
+// Longest we hold a reply's text waiting for its voice before showing it anyway.
+const MAX_VOICE_WAIT_MS = 6000;
+const MAX_RETRY_WAIT_SEC = 30;
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<"renter" | "owner">("renter");
   const [state, setState] = useState<SessionState | null>(null);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [turnArtifacts, setTurnArtifacts] = useState<Record<number, TurnArtifact>>({});
   const [emailDispatched, setEmailDispatched] = useState(false);
   const [aiStage, setAiStage] = useState<AIUiStage>("idle");
-  const [error, setError] = useState<string | null>(null);
+  const [stageNote, setStageNote] = useState<string | null>(null);
+  // Shown in the thread as soon as it is sent, until the server echoes it back with the reply.
+  const [pendingUserText, setPendingUserText] = useState<string | null>(null);
+  const [error, setErrorState] = useState<{ message: string; code: string | null } | null>(null);
   const [lastFailedText, setLastFailedText] = useState<string | null>(null);
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+
+  /** Show an error in plain language; ChatError carries a code that picks the recovery action. */
+  const setError = useCallback((err: unknown) => {
+    if (err === null) {
+      setErrorState(null);
+      return;
+    }
+    if (err instanceof ChatError) setErrorState({ message: err.message, code: err.code });
+    else setErrorState({ message: "Something went wrong. Try again.", code: null });
+  }, []);
+
+  const connect = useCallback(async () => {
+    try {
+      const res = await createSession();
+      setState(res.state);
+      setErrorState(null);
+    } catch (err) {
+      setError(err);
+    }
+  }, [setError]);
 
   const startNewSession = useCallback(async () => {
-    setError(null);
+    setErrorState(null);
     setLastFailedText(null);
     setLiveTranscript("");
     setTurnArtifacts({});
     setEmailDispatched(false);
     setAiStage("idle");
-    const res = await createSession();
-    setState(res.state);
-  }, []);
+    await connect();
+  }, [connect]);
 
   useEffect(() => {
-    let cancelled = false;
-    createSession()
-      .then((res) => {
-        if (!cancelled) setState(res.state);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Backend unreachable");
-        }
-      });
+    void connect();
+  }, [connect]);
+
+  // Connection changes: say so immediately, and reconnect on return if we never got a session.
+  useEffect(() => {
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
+    window.addEventListener("online", goOnline);
+    window.addEventListener("offline", goOffline);
     return () => {
-      cancelled = true;
+      window.removeEventListener("online", goOnline);
+      window.removeEventListener("offline", goOffline);
     };
   }, []);
+  useEffect(() => {
+    if (online && !state) void connect();
+  }, [online, state, connect]);
 
   const handleTextSubmit = useCallback(
     async (message: string) => {
@@ -48,13 +87,39 @@ export default function App() {
       setAiStage("thinking");
       setError(null);
       setLastFailedText(null);
+      setPendingUserText(message);
       try {
-        const res = await sendChat(state.session_id, message);
-        // Pre-warm neural TTS audio so text and speech start together
-        await Promise.race([
-          synthesizeSpeech(res.reply_text).catch(() => null),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
-        ]);
+        let res: ChatResponse;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            res = await sendChat(state.session_id, message);
+            break;
+          } catch (err: unknown) {
+            // The backend never falls back to keyword rules: when the LLM is busy, wait and retry once.
+            if (err instanceof ChatError && err.retryable && attempt < MAX_AUTO_RETRIES) {
+              const waitSec = Math.min(Math.max(err.retryAfterSec ?? 3, 1), MAX_RETRY_WAIT_SEC);
+              setStageNote(`${err.message} Retrying in ${Math.ceil(waitSec)}s…`);
+              setAiStage("retrying");
+              await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+              setStageNote(null);
+              setAiStage("thinking");
+              continue;
+            }
+            throw err;
+          }
+        }
+        // Voice-first: keep the reply behind "Thinking…" until its first sentence of audio is
+        // ready, so the text appears and the voice starts together. All clips are fetched in
+        // parallel (cached for playback); a slow or failed voice never holds text past the cap.
+        if (isSpeechEnabled()) {
+          const clips = splitForSpeech(res.reply_text).map((chunk) => synthesizeSpeech(chunk).catch(() => null));
+          if (clips.length > 0) {
+            await Promise.race([
+              clips[0],
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), MAX_VOICE_WAIT_MS)),
+            ]);
+          }
+        }
         setState(res.state);
         const assistantIdx = res.state.turn_history.length - 1;
         if (assistantIdx >= 0) {
@@ -78,8 +143,10 @@ export default function App() {
         }
       } catch (err: unknown) {
         setLastFailedText(message);
-        setError(err instanceof Error ? err.message : "Chat failed");
+        setError(err);
       } finally {
+        setPendingUserText(null);
+        setStageNote(null);
         setAiStage("idle");
       }
     },
@@ -101,7 +168,7 @@ export default function App() {
         }
       } catch (err: unknown) {
         setAiStage("idle");
-        setError(err instanceof Error ? err.message : "Transcription failed");
+        setError(err);
         throw err;
       }
     },
@@ -117,208 +184,94 @@ export default function App() {
         setState(res.state);
         setEmailDispatched(res.email_dispatched);
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : "Booking failed");
+        setError(err);
       }
     },
     [state]
   );
 
-  const prefs = state?.preferences;
+  /** Scroll the conversation to a listing's most recent card and briefly highlight it. */
+  const focusListing = useCallback((listingId: string) => {
+    const cards = document.querySelectorAll<HTMLElement>(`[data-listing-id="${CSS.escape(listingId)}"]`);
+    const card = cards[cards.length - 1];
+    if (!card) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+    card.classList.remove("card-flash");
+    void card.offsetWidth; // restart the highlight if clicked again
+    card.classList.add("card-flash");
+  }, []);
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-[#1b1b1d]">
-      {/* Stitch-inspired Left Navigation Rail */}
-      <aside className="hidden w-[260px] shrink-0 flex-col border-r border-black/[0.08] bg-[#f6f3f5] p-3.5 md:flex">
-        <div className="mb-4 flex items-center gap-2.5 px-1.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#012d1d] text-white shadow-xs">
-            <Compass aria-hidden="true" className="h-4 w-4" />
-          </div>
-          <div>
-            <h1 className="text-[13px] font-semibold tracking-[-0.015em] text-[#1b1b1d]">
-              Property Scout
-            </h1>
-            <p className="text-[11px] text-[#717973]">Bengaluru Home Finder</p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={startNewSession}
-          className="focus-ring mb-4 flex min-h-[38px] items-center justify-between rounded-xl border border-black/[0.08] bg-white px-3 py-2 text-xs font-medium text-[#1b1b1d] shadow-2xs transition hover:bg-black/[0.02] active:scale-[0.98]"
-        >
-          <span className="flex items-center gap-2">
-            <Plus aria-hidden="true" className="h-3.5 w-3.5 text-[#414844]" />
-            New Scout Thread
-          </span>
-          <span className="rounded bg-[#f0edef] px-1.5 py-0.5 font-mono text-[10px] text-[#717973]">
-            ⌘N
-          </span>
-        </button>
-
-        <nav className="mb-4 space-y-1 text-[12px]" aria-label="Scout sections">
-          <button
-            type="button"
-            onClick={() => setViewMode("renter")}
-            className={`w-full rounded-lg px-2.5 py-1.5 text-left font-medium transition-colors ${
-              viewMode === "renter"
-                ? "bg-white text-[#1b1b1d] shadow-2xs"
-                : "text-[#414844] hover:bg-black/[0.04]"
-            }`}
-          >
-            Scout Stream
-          </button>
-          <div className="px-2.5 py-1 text-[#717973] flex items-center justify-between">
-            <span>Shortlisted</span>
-            <span className="tabular-nums font-mono text-[11px]">
-              {state?.shortlist.length ?? 0}
-            </span>
-          </div>
-          <div className="px-2.5 py-1 text-[#717973] flex items-center justify-between">
-            <span>Metro &amp; Commute</span>
-            <span className="font-mono text-[11px]">
-              {prefs?.max_metro_walk_min ? `≤${prefs.max_metro_walk_min}m` : "OSM"}
-            </span>
-          </div>
-        </nav>
-
-        <div className="flex-1 space-y-3 overflow-y-auto px-0.5 text-xs">
-          <div className="rounded-2xl border border-black/[0.08] bg-white p-3.5 space-y-2.5 shadow-2xs">
-            <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#717973]">
-              Live Preferences
-            </p>
-            <div className="space-y-1.5 text-[#414844]">
-              <p className="flex justify-between gap-2">
-                <span>Neighborhood</span>
-                <strong className="text-right font-medium text-[#1b1b1d]">
-                  {prefs?.neighborhoods.join(", ") || "Any"}
-                </strong>
-              </p>
-              <p className="flex justify-between gap-2">
-                <span>Layout</span>
-                <strong className="font-medium text-[#1b1b1d]">
-                  {prefs?.bhk ? `${prefs.bhk} BHK` : "Any"}
-                </strong>
-              </p>
-              <p className="flex justify-between gap-2">
-                <span>Budget</span>
-                <strong className="tabular-nums font-mono font-semibold text-[#1b1b1d]">
-                  {prefs?.max_rent_inr ? `₹${prefs.max_rent_inr.toLocaleString("en-IN")}/mo` : "Any"}
-                </strong>
-              </p>
-            </div>
-            {prefs && prefs.must_haves.length > 0 && (
-              <div className="flex flex-wrap gap-1 border-t border-black/[0.06] pt-2">
-                {prefs.must_haves.map((m) => (
-                  <span
-                    key={m}
-                    className="rounded-md bg-[#f6f3f5] px-2 py-0.5 text-[10px] font-medium capitalize text-[#414844]"
-                  >
-                    {m.replace("_", " ")}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {state?.booking.confirmation_code && (
-            <div className="rounded-2xl border border-[#95d4b3] bg-white p-3.5 space-y-1.5 shadow-2xs">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#717973]">
-                  Next Site Visit
-                </p>
-                <span className="rounded-full bg-[#c1ecd4] px-2 py-0.5 text-[10px] font-semibold text-[#0e5138]">
-                  Confirmed
-                </span>
-              </div>
-              <p className="font-mono text-xs font-semibold text-[#012d1d]">
-                #{state.booking.confirmation_code}
-              </p>
-              <p className="text-[11px] text-[#414844]">
-                {state.booking.listing_id} · {state.booking.slot_iso}
-              </p>
-            </div>
-          )}
-        </div>
-
-        {state && (
-          <div className="mt-2 border-t border-black/[0.08] pt-3 px-1 text-[11px] font-mono text-[#717973]">
-            Stage: <span className="font-medium text-[#012d1d]">{state.phase}</span>
-          </div>
-        )}
-      </aside>
+    <div className="flex h-dvh w-full overflow-hidden bg-white text-[#1b1b1d]">
+      <Sidebar state={state} onNewSearch={startNewSession} onFocusListing={focusListing} />
 
       {/* Main Centered Thread */}
       <div className="flex min-w-0 flex-1 flex-col bg-white">
-        <header className="flex h-13 shrink-0 items-center justify-between border-b border-black/[0.08] px-4 sm:px-6">
+        <header className="flex min-h-13 shrink-0 items-center justify-between border-b border-black/[0.08] px-4 pt-[env(safe-area-inset-top)] sm:px-6">
           <div className="flex items-center gap-3">
-            <Compass aria-hidden="true" className="h-4 w-4 text-[#012d1d] md:hidden" />
-            <div
-              role="tablist"
-              aria-label="Workspace mode"
-              className="inline-flex rounded-xl bg-[#f0edef] p-1 border border-black/[0.05]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "renter"}
-                onClick={() => setViewMode("renter")}
-                className={`focus-ring rounded-lg px-3.5 py-1 text-xs font-medium transition-all ${
-                  viewMode === "renter"
-                    ? "bg-white text-[#1b1b1d] shadow-2xs"
-                    : "text-[#717973] hover:text-[#1b1b1d]"
-                }`}
-              >
-                Renter Scout
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === "owner"}
-                onClick={() => setViewMode("owner")}
-                className={`focus-ring rounded-lg px-3.5 py-1 text-xs font-medium transition-all ${
-                  viewMode === "owner"
-                    ? "bg-white text-[#1b1b1d] shadow-2xs"
-                    : "text-[#717973] hover:text-[#1b1b1d]"
-                }`}
-              >
-                Owner Portal
-              </button>
-            </div>
+            <Compass aria-hidden="true" className="h-4 w-4 text-[#012d1d] rail:hidden" />
+            <h1 className="text-sm font-semibold tracking-[-0.01em] text-[#1b1b1d] rail:sr-only">Property Scout</h1>
           </div>
           <div className="flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full border border-black/[0.06] bg-[#f6f3f5] px-3 py-1 text-[11px] font-medium text-[#414844] sm:inline-flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-[#2c694e]" />
-              OSM &amp; RAG Active · Bengaluru Grid
-            </span>
-            {viewMode === "renter" && (
-              <button
-                type="button"
-                onClick={startNewSession}
-                className="focus-ring inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-black/[0.08] bg-[#f6f3f5] px-2.5 text-xs font-medium text-[#1b1b1d] hover:bg-black/[0.06] md:hidden"
-              >
-                <Plus aria-hidden="true" className="h-3.5 w-3.5" /> New
-              </button>
-            )}
+            <MobileSummarySheet state={state} onFocusListing={focusListing} />
+            <button
+              type="button"
+              onClick={startNewSession}
+              className="press focus-ring inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-black/[0.08] bg-[#f6f3f5] px-2.5 text-xs font-medium text-[#1b1b1d] hover:bg-black/[0.06] rail:hidden"
+            >
+              <Plus aria-hidden="true" className="h-3.5 w-3.5" /> New
+            </button>
           </div>
         </header>
 
-        {viewMode === "owner" ? (
-          <OwnerPortal />
-        ) : (
-          <>
-            {error && (
-              <div role="alert" className="mx-auto mt-3 w-full max-w-3xl px-4">
-                <div className="flex items-center justify-between gap-2 rounded-2xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800">
-                  <span>{error}</span>
-                  {lastFailedText && (
+        <>
+            {!online && (
+              <div role="status" className="animate-status-in mx-auto mt-3 w-full max-w-3xl px-4">
+                <div className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                  <WifiOff aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  <span>You're offline. Property Scout will reconnect when your connection is back.</span>
+                </div>
+              </div>
+            )}
+            {error && online && (
+              <div role="alert" className="animate-status-in mx-auto mt-3 w-full max-w-3xl px-4">
+                <div className="flex items-center gap-2 rounded-2xl border border-red-200 bg-red-50 py-1.5 pl-4 pr-1.5 text-xs text-red-800">
+                  <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 py-1">{error.message}</span>
+                  {error.code === "session_expired" ? (
+                    <button
+                      type="button"
+                      onClick={() => void startNewSession()}
+                      className="press focus-ring shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 font-medium text-red-700 hover:bg-red-100"
+                    >
+                      Start new search
+                    </button>
+                  ) : !state ? (
+                    <button
+                      type="button"
+                      onClick={() => void connect()}
+                      className="press focus-ring shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 font-medium text-red-700 hover:bg-red-100"
+                    >
+                      Reconnect
+                    </button>
+                  ) : lastFailedText ? (
                     <button
                       type="button"
                       onClick={() => handleTextSubmit(lastFailedText)}
-                      className="focus-ring shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1 font-medium text-red-700 hover:bg-red-100"
+                      className="press focus-ring shrink-0 rounded-lg border border-red-300 bg-white px-2.5 py-1.5 font-medium text-red-700 hover:bg-red-100"
                     >
-                      Retry
+                      Try again
                     </button>
-                  )}
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setErrorState(null)}
+                    aria-label="Dismiss"
+                    className="press focus-ring inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-700 hover:bg-red-100"
+                  >
+                    <X aria-hidden="true" className="h-4 w-4" />
+                  </button>
                 </div>
               </div>
             )}
@@ -332,6 +285,8 @@ export default function App() {
                 emailDispatched={emailDispatched}
                 liveTranscript={liveTranscript}
                 aiStage={aiStage}
+                stageNote={stageNote}
+                pendingUserText={pendingUserText}
                 isSessionReady={Boolean(state)}
                 onLiveTranscript={setLiveTranscript}
                 onAudioCaptured={handleAudioCaptured}
@@ -339,8 +294,7 @@ export default function App() {
                 onBook={handleBook}
               />
             </div>
-          </>
-        )}
+        </>
       </div>
     </div>
   );

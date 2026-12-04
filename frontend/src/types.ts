@@ -124,31 +124,5 @@ export interface BookResponse {
   email_dispatched: boolean;
 }
 
-export interface OwnerListing extends Listing {
-  is_active: boolean;
-  source?: string;
-}
 
-export interface OwnerListingCreatePayload {
-  neighborhood: "Koramangala" | "Indiranagar" | "HSR Layout";
-  sub_locality: string;
-  society_name: string;
-  rent_inr: number;
-  deposit_inr: number;
-  bedrooms_bhk: number;
-  sqft?: number | null;
-  furnishing: "Unfurnished" | "Semi-Furnished" | "Fully Furnished";
-  amenities: string[];
-  pet_friendly: boolean;
-}
 
-export interface OwnerBooking {
-  confirmation_code: string;
-  session_id: string;
-  listing_id: string;
-  society_name: string;
-  neighborhood: string;
-  slot_iso: string;
-  status: "pending" | "confirmed" | "cancelled";
-  created_at: string;
-}

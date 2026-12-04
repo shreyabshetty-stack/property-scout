@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -97,7 +99,7 @@ def test_delta_edit_preserves_kept_and_booked_transition(tmp_path: Path) -> None
             json={
                 "session_id": sid,
                 "listing_id": first_id,
-                "slot_iso": "2026-09-18T16:00:00+05:30",
+                "slot_iso": (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=1)).isoformat(),
                 "recipient_email": "renter@example.com",
             },
         )

@@ -1,33 +1,33 @@
 {
-  "exit_status": 0,
+  "exit_status": 1,
   "total": 5,
-  "passed": 5,
-  "failed": 0,
+  "passed": 3,
+  "failed": 2,
   "cases": [
     {
       "nodeid": "evals/eval_edit_correctness.py::test_delta_edits_only_modify_affected_items",
       "outcome": "passed",
-      "duration_sec": 23.8096
+      "duration_sec": 15.8628
     },
     {
       "nodeid": "evals/eval_feasibility.py::test_feasibility_budget_bhk_and_must_haves",
       "outcome": "passed",
-      "duration_sec": 136.6804
+      "duration_sec": 70.5983
     },
     {
       "nodeid": "evals/eval_feasibility.py::test_commute_claims_consistent_with_osm_snapshot",
-      "outcome": "passed",
-      "duration_sec": 30.7764
+      "outcome": "failed",
+      "duration_sec": 14.2064
     },
     {
       "nodeid": "evals/eval_grounding.py::test_grounding_dataset_availability_pii_and_citations",
       "outcome": "passed",
-      "duration_sec": 131.3388
+      "duration_sec": 70.6494
     },
     {
       "nodeid": "evals/eval_grounding.py::test_missing_data_uncertainty_acknowledged",
-      "outcome": "passed",
-      "duration_sec": 24.934
+      "outcome": "failed",
+      "duration_sec": 12.0665
     }
   ]
 }
