@@ -21,7 +21,8 @@ class SQLiteStorage:
     """Lightweight SQLite store for sessions and cached OSM MCP responses."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        resolved = Path(db_path or os.getenv("SQLITE_DB_PATH", str(DEFAULT_DB_PATH)))
+        default_path = Path("/tmp/app_state.db") if os.getenv("VERCEL") else DEFAULT_DB_PATH
+        resolved = Path(db_path or os.getenv("SQLITE_DB_PATH", str(default_path)))
         resolved.parent.mkdir(parents=True, exist_ok=True)
         self.db_path = resolved
         self._init_schema()
