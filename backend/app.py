@@ -38,7 +38,6 @@ from backend.models import (
 )
 from backend import nvidia_speech
 from backend.speech_text import to_speech_text
-from backend.n8n_client import send_shortlist_email
 from backend.agent import PropertyScoutAgent
 from backend.orchestrator import LLMUnavailableError, PropertyScoutOrchestrator
 from backend.rag_retriever import NeighborhoodRAG
@@ -267,15 +266,15 @@ def create_app(
             return TranscribeResponse(transcript="")
 
         suffix = os.path.splitext(file.filename or "audio.webm")[1] or ".webm"
-        # Order: NVIDIA Parakeet (word-boosted) -> Deepgram -> Groq Whisper -> local faster-whisper.
-        provider = "nvidia-parakeet"
-        transcript = await asyncio.to_thread(nvidia_speech.transcribe, content)
-        if transcript is None:
-            provider = "deepgram-nova-2"
-            transcript = await _transcribe_bytes_deepgram(content, file.content_type or "audio/webm")
+        # Order: Deepgram (en-IN) -> Groq Whisper (whisper-large-v3) -> NVIDIA Parakeet -> local faster-whisper.
+        provider = "deepgram-nova-2"
+        transcript = await _transcribe_bytes_deepgram(content, file.content_type or "audio/webm")
         if transcript is None:
             provider = "groq-whisper"
             transcript = await _transcribe_bytes_groq(content, file.filename or f"audio{suffix}")
+        if transcript is None:
+            provider = "nvidia-parakeet"
+            transcript = await asyncio.to_thread(nvidia_speech.transcribe, content)
         if transcript is None:
             provider = "local-faster-whisper"
             transcript = await asyncio.to_thread(_transcribe_bytes_local, content, suffix)
@@ -354,7 +353,7 @@ def create_app(
             ) from exc
 
     @app.post("/api/book", response_model=BookResponse)
-    async def book_visit(req: BookRequest, background_tasks: BackgroundTasks) -> BookResponse:
+    async def book_visit(req: BookRequest) -> BookResponse:
         state = store.load_session(req.session_id)
         if state is None:
             raise HTTPException(status_code=404, detail="Session not found or expired")
@@ -376,8 +375,6 @@ def create_app(
             raise HTTPException(
                 status_code=400, detail=f"Visits can be booked up to {MAX_BOOKING_DAYS_AHEAD} days ahead. Pick an earlier date."
             )
-        if req.recipient_email and not EMAIL_RE.fullmatch(req.recipient_email.strip()):
-            raise HTTPException(status_code=400, detail="That email address doesn't look right. Check it and try again.")
 
         code = orchestrator.generate_confirmation_code(req.session_id, req.listing_id, req.slot_iso)
         state.booking = Booking(listing_id=req.listing_id, slot_iso=req.slot_iso, confirmation_code=code)
@@ -393,14 +390,7 @@ def create_app(
             status="pending",
         )
 
-        dispatched = bool(req.recipient_email)
-        if req.recipient_email:
-            # Never store recipient_email in SessionState or logs
-            cite_ids = [cid for item in state.shortlist for cid in item.rag_citations]
-            citations = retriever.get_by_ids(list(dict.fromkeys(cite_ids)))
-            background_tasks.add_task(send_shortlist_email, state, req.recipient_email, citations)
-
-        return BookResponse(state=state, confirmation_code=code, email_dispatched=dispatched)
+        return BookResponse(state=state, confirmation_code=code)
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:

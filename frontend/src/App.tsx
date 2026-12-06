@@ -23,7 +23,6 @@ export default function App() {
   const [state, setState] = useState<SessionState | null>(null);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [turnArtifacts, setTurnArtifacts] = useState<Record<number, TurnArtifact>>({});
-  const [emailDispatched, setEmailDispatched] = useState(false);
   const [aiStage, setAiStage] = useState<AIUiStage>("idle");
   const [stageNote, setStageNote] = useState<string | null>(null);
   // Shown in the thread as soon as it is sent, until the server echoes it back with the reply.
@@ -57,7 +56,6 @@ export default function App() {
     setLastFailedText(null);
     setLiveTranscript("");
     setTurnArtifacts({});
-    setEmailDispatched(false);
     setAiStage("idle");
     await connect();
   }, [connect]);
@@ -176,13 +174,12 @@ export default function App() {
   );
 
   const handleBook = useCallback(
-    async (listingId: string, slotIso: string, email?: string) => {
+    async (listingId: string, slotIso: string) => {
       if (!state) return;
       setError(null);
       try {
-        const res = await bookVisit(state.session_id, listingId, slotIso, email);
+        const res = await bookVisit(state.session_id, listingId, slotIso);
         setState(res.state);
-        setEmailDispatched(res.email_dispatched);
       } catch (err: unknown) {
         setError(err);
       }
@@ -282,7 +279,6 @@ export default function App() {
                 turns={state?.turn_history || []}
                 turnArtifacts={turnArtifacts}
                 activeBooking={state?.booking}
-                emailDispatched={emailDispatched}
                 liveTranscript={liveTranscript}
                 aiStage={aiStage}
                 stageNote={stageNote}

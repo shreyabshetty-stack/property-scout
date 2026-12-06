@@ -141,8 +141,7 @@ export function sendChat(sessionId: string, message: string): Promise<ChatRespon
 export function bookVisit(
   sessionId: string,
   listingId: string,
-  slotIso: string,
-  recipientEmail?: string
+  slotIso: string
 ): Promise<BookResponse> {
   return request(
     "/api/book",
@@ -153,7 +152,6 @@ export function bookVisit(
         session_id: sessionId,
         listing_id: listingId,
         slot_iso: slotIso,
-        recipient_email: recipientEmail || null,
       }),
     },
     20_000

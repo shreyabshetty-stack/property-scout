@@ -121,7 +121,6 @@ export interface ChatResponse {
 export interface BookResponse {
   state: SessionState;
   confirmation_code: string;
-  email_dispatched: boolean;
 }
 
 

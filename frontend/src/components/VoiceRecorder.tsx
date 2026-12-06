@@ -36,7 +36,6 @@ import {
   ExternalLink,
   Keyboard,
   Loader2,
-  Mail,
   MapPin,
   Mic,
   MicOff,
@@ -73,7 +72,6 @@ interface VoiceRecorderProps {
   turns: TurnRecord[];
   turnArtifacts: Record<number, TurnArtifact>;
   activeBooking?: Booking;
-  emailDispatched: boolean;
   liveTranscript: string;
   aiStage: AIUiStage;
   /** Shown while aiStage is "retrying", e.g. "The language model is busy… Retrying in 12s…" */
@@ -84,7 +82,7 @@ interface VoiceRecorderProps {
   onLiveTranscript: (text: string) => void;
   onAudioCaptured: (blob: Blob) => Promise<void>;
   onTextSubmit: (text: string) => Promise<void>;
-  onBook: (listingId: string, slotIso: string, email?: string) => Promise<void>;
+  onBook: (listingId: string, slotIso: string) => Promise<void>;
 }
 
 const WELCOME_SUGGESTIONS = [
@@ -171,13 +169,11 @@ function sourceName(title: string): string {
 function InlineTurnExtras({
   artifact,
   activeBooking,
-  emailDispatched,
   onBook,
 }: {
   artifact: TurnArtifact;
   activeBooking?: Booking;
-  emailDispatched: boolean;
-  onBook: (listingId: string, slotIso: string, email?: string) => Promise<void>;
+  onBook: (listingId: string, slotIso: string) => Promise<void>;
 }) {
   const [expandedSnapId, setExpandedSnapId] = useState<string | null>(
     artifact.shortlist[0]?.listing_id || null
@@ -186,7 +182,6 @@ function InlineTurnExtras({
   // Default visit: tomorrow at 4 pm local time; past times can't be picked.
   const [slotLocal, setSlotLocal] = useState(() => toLocalInput(nextDayAt(16)));
   const minSlot = toLocalInput(new Date());
-  const [email, setEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   async function submitBooking(e: React.FormEvent, listingId: string) {
@@ -195,7 +190,7 @@ function InlineTurnExtras({
     setSubmitting(true);
     try {
       // datetime-local is the renter's local time; send an unambiguous UTC timestamp.
-      await onBook(listingId, new Date(slotLocal).toISOString(), email.trim() || undefined);
+      await onBook(listingId, new Date(slotLocal).toISOString());
       setBookingListingId(null);
     } finally {
       setSubmitting(false);
@@ -405,29 +400,13 @@ function InlineTurnExtras({
                         className="focus-ring mt-1 min-h-[40px] w-full rounded-lg border border-black/[0.14] px-2.5 py-1 text-xs text-[#1d1d1f]"
                       />
                     </label>
-                    <div className="flex gap-1.5">
-                      <label htmlFor={`inline-email-${item.listing_id}`} className="sr-only">
-                        Email for shortlist PDF (optional)
-                      </label>
-                      <input
-                        id={`inline-email-${item.listing_id}`}
-                        type="email"
-                        autoComplete="email"
-                        inputMode="email"
-                        maxLength={254}
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="Email for PDF (optional)"
-                        className="focus-ring min-h-[40px] min-w-0 flex-1 rounded-lg border border-black/[0.14] px-2.5 py-1 text-xs text-[#1d1d1f] placeholder-[#6e6e73]"
-                      />
-                      <button
-                        type="submit"
-                        disabled={submitting}
-                        className="focus-ring inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-[#1b4332] px-3 py-1 text-xs font-medium text-white hover:bg-[#143326] disabled:opacity-50"
-                      >
-                        <Mail aria-hidden="true" className="h-3.5 w-3.5" /> Confirm
-                      </button>
-                    </div>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="focus-ring inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#1b4332] px-3 py-1 text-xs font-medium text-white hover:bg-[#143326] disabled:opacity-50"
+                    >
+                      <Check aria-hidden="true" className="h-3.5 w-3.5" /> Confirm Site Visit
+                    </button>
                   </form>
                 )}
               </div>
@@ -450,7 +429,6 @@ function InlineTurnExtras({
             </strong>{" "}
             · {formatSlot(confirmedBooking.slot_iso)}
           </p>
-          {emailDispatched && <p className="text-[#2d5a45]">We'll email your shortlist as a PDF.</p>}
         </div>
       )}
 
@@ -522,8 +500,7 @@ interface ThreadContextValue {
   turns: TurnRecord[];
   turnArtifacts: Record<number, TurnArtifact>;
   activeBooking?: Booking;
-  emailDispatched: boolean;
-  onBook: (listingId: string, slotIso: string, email?: string) => Promise<void>;
+  onBook: (listingId: string, slotIso: string) => Promise<void>;
   speaking: boolean;
   speakText: (text: string) => Promise<boolean>;
   stopSpeaking: () => void;
@@ -550,7 +527,7 @@ function UserMessage() {
 }
 
 function AssistantMessage() {
-  const { turns, turnArtifacts, activeBooking, emailDispatched, onBook, speaking, speakText, stopSpeaking } =
+  const { turns, turnArtifacts, activeBooking, onBook, speaking, speakText, stopSpeaking } =
     useThreadContext();
   const msgId = useAuiState((s) => s.message.id);
   const turnIdx = Number(msgId.replace("turn-", ""));
@@ -575,7 +552,6 @@ function AssistantMessage() {
               <InlineTurnExtras
                 artifact={artifact}
                 activeBooking={activeBooking}
-                emailDispatched={emailDispatched}
                 onBook={onBook}
               />
             )}
@@ -623,7 +599,6 @@ export function VoiceRecorder({
   turns,
   turnArtifacts,
   activeBooking,
-  emailDispatched,
   liveTranscript,
   aiStage,
   stageNote,
@@ -814,7 +789,7 @@ export function VoiceRecorder({
       let speechSilenceTimer: number | null = null;
       const startedAt = performance.now();
       const SPEECH_RMS_THRESHOLD = 0.015;
-      const SILENCE_TIMEOUT_MS = 1200;
+      const SILENCE_TIMEOUT_MS = 1400;
       // Stop (without sending) if nobody speaks: shorter for hands-free re-listening.
       const NO_SPEECH_TIMEOUT_MS = opts?.auto ? 8000 : 15000;
 
@@ -852,18 +827,14 @@ export function VoiceRecorder({
           rec.continuous = true;
           rec.onresult = (e) => {
             const parts: string[] = [];
-            let hasFinal = false;
             for (let i = 0; i < e.results.length; i++) {
               parts.push(e.results[i][0].transcript);
-              if (e.results[i].isFinal) hasFinal = true;
             }
             const interim = parts.join(" ").trim();
             browserTranscriptRef.current = interim;
             if (interim) {
               heardSpeech = true;
               onLiveTranscript(interim);
-              if (speechSilenceTimer !== null) window.clearTimeout(speechSilenceTimer);
-              speechSilenceTimer = window.setTimeout(triggerAutoSend, hasFinal ? 900 : 1500);
             }
           };
           rec.start();
@@ -959,9 +930,6 @@ export function VoiceRecorder({
         if (blob.size > 0) {
           try {
             await onAudioCaptured(blob);
-            if (!browserTranscriptRef.current && !liveTranscript) {
-              setMicNotice("No speech detected. Try speaking closer to your microphone.");
-            }
           } catch (err) {
             if (browserTranscriptRef.current) {
               await onTextSubmit(browserTranscriptRef.current);
@@ -972,7 +940,7 @@ export function VoiceRecorder({
         }
       };
       recorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
       setRecording(true);
     } catch (err) {
       const name = err instanceof DOMException ? err.name : "";
@@ -1197,8 +1165,8 @@ export function VoiceRecorder({
   });
 
   const threadContext = useMemo<ThreadContextValue>(
-    () => ({ turns, turnArtifacts, activeBooking, emailDispatched, onBook, speaking, speakText, stopSpeaking }),
-    [turns, turnArtifacts, activeBooking, emailDispatched, onBook, speaking, speakText, stopSpeaking]
+    () => ({ turns, turnArtifacts, activeBooking, onBook, speaking, speakText, stopSpeaking }),
+    [turns, turnArtifacts, activeBooking, onBook, speaking, speakText, stopSpeaking]
   );
 
   const quickChips = getQuickChips(phase);

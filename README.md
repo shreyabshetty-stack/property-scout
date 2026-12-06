@@ -157,9 +157,3 @@ pytest tests/ evals/ -v
 ```
 
 Sample conversation transcripts used by the evals are in [evals/fixtures/sample_transcripts.json](evals/fixtures/sample_transcripts.json).
-
----
-
-## 6. n8n Shortlist PDF & Email Workflow
-
-Import [n8n/shortlist_pdf_email_workflow.json](n8n/shortlist_pdf_email_workflow.json) into your n8n instance and set `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` in `.env`. When a user confirms a site-visit booking with an optional email address, `backend/app.py` dispatches the shortlist, OSM transit notes, and RAG citations asynchronously without persisting the email in `SessionState` or logs.

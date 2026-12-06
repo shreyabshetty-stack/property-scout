@@ -390,19 +390,18 @@ def test_booking_rejects_past_far_future_bad_email_and_unknown_listing(tmp_path)
         state.shortlist = [ShortlistItem(listing_id="blr-012", rank=1, listing=_listing("blr-012", "Monalisa"))]
         store.save_session(state)
 
-        def book(slot: datetime, email: str | None = None, listing: str = "blr-012"):
+        def book(slot: datetime, listing: str = "blr-012"):
             return client.post(
                 "/api/book",
-                json={"session_id": sid, "listing_id": listing, "slot_iso": slot.isoformat(), "recipient_email": email},
+                json={"session_id": sid, "listing_id": listing, "slot_iso": slot.isoformat()},
             )
 
         now = datetime.now(ist)
         past = book(now - timedelta(days=1))
         assert past.status_code == 400 and "already passed" in past.json()["detail"]
         assert book(now + timedelta(days=120)).status_code == 400
-        assert "email" in book(now + timedelta(days=1), email="not-an-email").json()["detail"]
         assert book(now + timedelta(days=1), listing="blr-999").status_code == 400
-        ok = book(now + timedelta(days=1), email="renter@example.com")
+        ok = book(now + timedelta(days=1))
         assert ok.status_code == 200 and ok.json()["confirmation_code"].startswith("PS-")
         too_long = client.post("/api/chat", json={"session_id": sid, "message": "x" * 1001})
         assert too_long.status_code == 422

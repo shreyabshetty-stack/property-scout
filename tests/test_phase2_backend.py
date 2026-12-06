@@ -92,7 +92,7 @@ def test_delta_edit_preserves_kept_and_booked_transition(tmp_path: Path) -> None
             assert item["listing"]["rent_inr"] <= 20000
         assert set(r3["diff"]["kept"]).issubset(set(initial_ids))
 
-        # Book first item -> verify recipient_email is NOT persisted in SessionState
+        # Book first item
         first_id = r3["state"]["shortlist"][0]["listing_id"]
         b = client.post(
             "/api/book",
@@ -100,17 +100,14 @@ def test_delta_edit_preserves_kept_and_booked_transition(tmp_path: Path) -> None
                 "session_id": sid,
                 "listing_id": first_id,
                 "slot_iso": (datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=1)).isoformat(),
-                "recipient_email": "renter@example.com",
             },
         )
         assert b.status_code == 200
         assert b.json()["confirmation_code"].startswith("PS-2026-")
-        assert b.json()["email_dispatched"] is True
 
         saved = store.load_session(sid)
         assert saved is not None
         assert saved.phase == SessionPhase.BOOKED
-        assert "renter@example.com" not in saved.model_dump_json()
 
         # Post-booking refinement transitions BOOKED -> SHORTLIST_ACTIVE
         r4 = client.post("/api/chat", json={"session_id": sid, "message": "I need something pet-friendly."}).json()

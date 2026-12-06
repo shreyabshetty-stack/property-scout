@@ -175,13 +175,11 @@ class BookRequest(BaseModel):
     session_id: str = Field(max_length=64)
     listing_id: str = Field(max_length=40)
     slot_iso: str = Field(max_length=40)
-    recipient_email: str | None = Field(default=None, max_length=254)
 
 
 class BookResponse(BaseModel):
     state: SessionState
     confirmation_code: str
-    email_dispatched: bool = False
 
 
 class HealthResponse(BaseModel):
